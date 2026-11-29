@@ -17,7 +17,23 @@ const request = value => ({ request: value });
 const session = sessionId => request({ sessionId });
 const known = new Set(['list', 'models', 'permissions', 'settings', 'setting', 'rulesRead', 'rulesWrite', 'plugins', 'create',
   'follow', 'unfollow', 'page', 'prompt', 'upload', 'rename', 'archive', 'cancel',
-  'model', 'permission', 'plan', 'compact', 'fork', 'queue', 'goal', 'search', 'approval', 'skills', 'attachment']);
+  'model', 'permission', 'plan', 'compact', 'fork', 'queue', 'goal', 'search', 'approval', 'skills', 'attachment',
+  'childFollow', 'childPage', 'childUnfollow', 'questionAnswer', 'questionContinue']);
+
+const questionAnswers = value => Array.isArray(value) && value.length > 0 && value.length <= 20 &&
+  value.every(a => exact(a,['id','selected','custom']) && bounded(a.id,256) &&
+    Array.isArray(a.selected) && a.selected.length <= 20 && new Set(a.selected).size === a.selected.length &&
+    a.selected.every(v=>bounded(v,2000)) && (a.custom===undefined||bounded(a.custom,4000)) &&
+    (a.selected.length>0||a.custom!==undefined));
+
+export function validQuestionAnswer(questions, answers) {
+  return Array.isArray(questions) && questionAnswers(answers) && answers.length===questions.length &&
+    new Set(answers.map(a=>a.id)).size===answers.length && questions.every(q=>{
+      const a=answers.find(x=>x.id===q.id);
+      return a && a.selected.every(v=>(q.options??[]).some(o=>o.label===v)) &&
+        (q.multiSelect===true||a.selected.length+(a.custom?1:0)<=1);
+    });
+}
 
 /** Explicit MobileUI operations, not a native RPC proxy. */
 export function validDshRequest(message) {
@@ -37,6 +53,15 @@ export function validDshRequest(message) {
     case 'page':
       return exact(p, ['sessionId','beforeSeq','throughSeq']) && ident(p.sessionId) &&
         integer(p.beforeSeq, 0, Number.MAX_SAFE_INTEGER) && integer(p.throughSeq, p.beforeSeq, Number.MAX_SAFE_INTEGER);
+    case 'childFollow': case 'childUnfollow':
+      return exact(p,['sessionId','childId']) && ident(p.sessionId) && ident(p.childId) && p.sessionId!==p.childId;
+    case 'childPage':
+      return exact(p,['sessionId','childId','beforeSeq','throughSeq']) && ident(p.sessionId) && ident(p.childId) &&
+        p.sessionId!==p.childId && integer(p.beforeSeq,0,Number.MAX_SAFE_INTEGER) && integer(p.throughSeq,p.beforeSeq,Number.MAX_SAFE_INTEGER);
+    case 'questionAnswer':
+      return exact(p,['eventId','answers']) && bounded(p.eventId,256) && questionAnswers(p.answers);
+    case 'questionContinue':
+      return exact(p,['sessionId','callId','answers']) && ident(p.sessionId) && bounded(p.callId,256) && questionAnswers(p.answers);
     case 'rename':
       return exact(p, ['sessionId','title']) && ident(p.sessionId) && bounded(p.title, 80) && !/[\r\n]/.test(p.title);
     case 'archive':
@@ -83,6 +108,7 @@ export class DshAgentConnection {
   #eventReady = null;
   #eventCancel = null;
   #controlCancel = null;
+  #questionClaims = new Map();
   constructor(peer, { send, resolveProject, home }) {
     this.peer = peer; this.send = send; this.resolveProject = resolveProject; this.home = home;
   }
@@ -101,13 +127,32 @@ export class DshAgentConnection {
             this.#pending.set(event.eventId, event);
             this.send({ type: 'approval', eventId: event.eventId, sessionId: event.agentId,
               detail: { toolName: event.request?.toolName, reason: event.request?.reason, displayReason: event.request?.displayReason } });
+          } else if(event.event==='user-questions/request' && this.#pending.size<64 && Array.isArray(event.request?.questions)) {
+            this.#pending.set(event.eventId,event);
+            const publish=()=>this.send({type:'question',eventId:event.eventId,sessionId:event.agentId,
+              callId:event.request.wait?.callId,questions:event.request.questions});
+            if(event.request.wait?.timed===true && typeof event.request.wait.callId==='string'){
+              // Claim the native foreground wait, just as the desktop client does.
+              let opened=false;
+              const stop=this.peer.stream('userQuestions/attachWait',{agentId:event.agentId,callId:event.request.wait.callId},()=>{
+                if(!opened){opened=true;publish();}
+              },()=>{
+                this.#questionClaims.delete(event.eventId);
+                this.#pending.delete(event.eventId);
+                this.send({type:'questionCancelled',eventId:event.eventId});
+                void this.#answer(event.eventId,{kind:'next'}).catch(()=>{});
+              });
+              this.#questionClaims.set(event.eventId,stop);
+            }else publish();
           } else {
             // Other waterfalls (including unsupported interactive features)
             // remain under native control; never synthesize acceptance.
             void this.#answer(event.eventId, { kind: 'next' }).catch(() => {});
           }
         } else if (event.type === 'cancel') {
-          this.#pending.delete(event.eventId); this.send({ type: 'approvalCancelled', eventId: event.eventId });
+          this.#pending.delete(event.eventId); this.#questionClaims.get(event.eventId)?.(); this.#questionClaims.delete(event.eventId);
+          this.send({ type: 'approvalCancelled', eventId: event.eventId });
+          this.send({ type: 'questionCancelled', eventId: event.eventId });
         } else if (event.type === 'emit' && /^api-session\/(activity|added|removed|status|error)$/.test(event.event))
           this.send({ type: 'listChanged' });
       }, error => { clearTimeout(timer); reject(error || Error('DSH_EVENTS_ENDED')); this.send({ type: 'disconnected' }); });
@@ -119,6 +164,12 @@ export class DshAgentConnection {
   }
   #answer(eventId, outcome) {
     return this.peer.call('$events/result', { clientId: this.#eventClient, eventId, outcome });
+  }
+  async #childAddress(p) {
+    const baseline=await this.peer.call('session/projections',session(p.sessionId));
+    const child=baseline?.values?.subagentCatalog?.find(x=>x.id===p.childId);
+    if(!child||!['one-shot','continuable','unknown'].includes(child.mode))throw Error('DSH_CHILD_UNAVAILABLE');
+    return {kind:'subagent',parentSessionId:p.sessionId,childSessionId:p.childId,mode:child.mode};
   }
   async dispatch(method, p) {
     const peer = this.peer;
@@ -154,27 +205,32 @@ export class DshAgentConnection {
         if (!ident(value?.workspace?.workspaceId)) throw Error('DSH_WORKSPACE_UNCONFIRMED');
         return peer.call('session/create', request({ workspaceId: value.workspace.workspaceId }));
       }
-      case 'follow': {
-        if (this.#streams.has(p.sessionId)) this.#streams.get(p.sessionId)();
-        if (this.#streams.size >= 8 && !this.#streams.has(p.sessionId)) throw Error('DSH_FOLLOW_LIMIT');
+      case 'follow': case 'childFollow': {
+        const address=method==='childFollow'?await this.#childAddress(p):{kind:'session',sessionId:p.sessionId};
+        const id=method==='childFollow'?p.childId:p.sessionId;
+        const key=method==='childFollow'?p.sessionId+':'+id:id;
+        if (this.#streams.has(key)) this.#streams.get(key)();
+        if (this.#streams.size >= 8 && !this.#streams.has(key)) throw Error('DSH_FOLLOW_LIMIT');
         return new Promise((resolve, reject) => {
           let first = true;
-          const timer = setTimeout(() => { this.#streams.get(p.sessionId)?.(); this.#streams.delete(p.sessionId); reject(Error('DSH_FOLLOW_TIMEOUT')); }, 15_000);
-          const stop = peer.stream('session/follow', request({ address: { kind: 'session', sessionId: p.sessionId }, assistantStream: true, maxMessages: 100 }), frame => {
+          const timer = setTimeout(() => { this.#streams.get(key)?.(); this.#streams.delete(key); reject(Error('DSH_FOLLOW_TIMEOUT')); }, 15_000);
+          const stop = peer.stream('session/follow', request({ address, assistantStream: true, maxMessages: 100 }), frame => {
             if (first) {
               first = false; clearTimeout(timer);
-              if (frame?.type !== 'snapshot' || frame.header?.id !== p.sessionId) { stop(); this.#streams.delete(p.sessionId); reject(Error('DSH_SNAPSHOT_INVALID')); return; }
+              if (frame?.type !== 'snapshot' || frame.header?.id !== id || (method==='childFollow'&&frame.header.parentSession!==p.sessionId)) { stop(); this.#streams.delete(key); reject(Error('DSH_SNAPSHOT_INVALID')); return; }
               resolve(frame);
-            } else this.send({ type: 'session', sessionId: p.sessionId, frame });
+            } else this.send({ type: method==='childFollow'?'childSession':'session', sessionId:p.sessionId, ...(method==='childFollow'?{childId:id}:{}), frame });
           }, error => {
-            clearTimeout(timer); this.#streams.delete(p.sessionId);
+            clearTimeout(timer); this.#streams.delete(key);
             if (first) reject(error || Error('DSH_FOLLOW_ENDED'));
-            else this.send({ type: 'sessionEnded', sessionId: p.sessionId });
+            else this.send({ type: method==='childFollow'?'childEnded':'sessionEnded', sessionId:p.sessionId, ...(method==='childFollow'?{childId:id}:{}) });
           });
-          this.#streams.set(p.sessionId, stop);
+          this.#streams.set(key, stop);
         });
       }
       case 'unfollow': this.#streams.get(p.sessionId)?.(); this.#streams.delete(p.sessionId); return {};
+      case 'childUnfollow': {const key=p.sessionId+':'+p.childId;this.#streams.get(key)?.();this.#streams.delete(key);return {};}
+      case 'childPage': return peer.call('session/page', request({address:await this.#childAddress(p),throughSeq:p.throughSeq,beforeSeq:p.beforeSeq,maxMessages:100}));
       case 'page': return peer.call('session/page', request({ address: { kind: 'session', sessionId: p.sessionId }, throughSeq: p.throughSeq, beforeSeq: p.beforeSeq, maxMessages: 100 }));
       case 'prompt': {
         for (const part of p.content) if (part.type === 'file' && this.#receipts.get(part.receiptId) !== p.sessionId) throw Error('DSH_FILE_RECEIPT_INVALID');
@@ -225,9 +281,24 @@ export class DshAgentConnection {
           : peer.call('goals/' + p.action, { agentId, ref });
       }
       case 'approval': {
-        if (!this.#pending.has(p.eventId)) throw Error('DSH_APPROVAL_UNKNOWN');
+        if (this.#pending.get(p.eventId)?.event!=='approval/request') throw Error('DSH_APPROVAL_UNKNOWN');
         await this.#answer(p.eventId, { kind: 'result', value: p.decision });
         this.#pending.delete(p.eventId);
+        return {};
+      }
+      case 'questionAnswer': {
+        const pending=this.#pending.get(p.eventId);
+        if(pending?.event!=='user-questions/request'||!validQuestionAnswer(pending.request.questions,p.answers))throw Error('DSH_QUESTION_UNKNOWN');
+        await this.#answer(p.eventId,{kind:'result',value:{answers:p.answers}});
+        this.#pending.delete(p.eventId);this.#questionClaims.get(p.eventId)?.();this.#questionClaims.delete(p.eventId);
+        return {};
+      }
+      case 'questionContinue': {
+        const baseline=await peer.call('session/projections',session(p.sessionId));
+        const pending=baseline?.values?.userQuestions?.active?.find(q=>q.callId===p.callId&&q.state==='continued');
+        const inbox=baseline?.values?.inbox??{};
+        if(!pending||!validQuestionAnswer(pending.questions,p.answers)||[...(inbox['next-step']??[]),...(inbox['next-turn']??[])].some(m=>m.source?.kind==='user-question-reply'&&m.source.callId===p.callId))throw Error('DSH_QUESTION_UNKNOWN');
+        if(await peer.call('userQuestions/answer',{agentId:p.sessionId,callId:p.callId,answer:{answers:p.answers}})!==true)throw Error('DSH_QUESTION_UNCONFIRMED');
         return {};
       }
       case 'skills': return peer.call('skills/list', session(p.sessionId));
@@ -236,6 +307,8 @@ export class DshAgentConnection {
     }
   }
   close() {
+    for(const stop of this.#questionClaims.values())stop();
+    this.#questionClaims.clear();
     for (const stop of this.#streams.values()) stop();
     this.#streams.clear(); this.#receipts.clear(); this.#pending.clear();
     this.#controlCancel?.(); this.#eventCancel?.(); this.peer.close();

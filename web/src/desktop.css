@@ -930,3 +930,19 @@ button:hover { transition: background-color 100ms; }
   *,*::before,*::after { animation: none !important; transition: none !important; }
   .status-dot.running,.activity-spinner { will-change: auto; }
 }
+
+/* DSH native child stream and pending-question controls. */
+.dsh-child { margin: 8px 0; color: var(--muted); }
+.dsh-child .activity-toggle { display:flex; gap:8px; align-items:center; width:100%; text-align:left; min-height:32px; }
+.dsh-child .activity-toggle small { margin-left:auto; font-size:11px; }
+.dsh-child-content { margin-left:12px; padding:8px 12px; border-left:1px solid var(--stroke); max-height:360px; overflow:auto; }
+.dsh-child-message { margin:8px 0; overflow-wrap:anywhere; }
+.dsh-child-message pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:160px; overflow:auto; }
+.dsh-question-launchers { position:fixed; z-index:45; right:16px; bottom:120px; display:flex; flex-direction:column; gap:6px; max-width:min(80vw,360px); max-height:30vh; overflow:auto; }
+.dsh-question-launchers button { background:var(--menu); border:1px solid var(--stroke); border-radius:9px; padding:8px 12px; text-align:left; overflow-wrap:anywhere; }
+.dsh-question { max-height:85dvh; overflow:auto; }
+.dsh-question fieldset { border:1px solid var(--stroke); border-radius:8px; margin:12px 0; padding:10px; min-width:0; }
+.dsh-question fieldset label { display:flex; align-items:flex-start; gap:8px; margin:8px 0; }
+.dsh-question label span { min-width:0; overflow-wrap:anywhere; }
+.dsh-question label small { display:block; color:var(--muted); }
+.dsh-question input:not([type=radio]):not([type=checkbox]) { flex:1; min-width:0; border:1px solid var(--stroke); border-radius:6px; padding:6px; }

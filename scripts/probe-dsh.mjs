@@ -32,6 +32,12 @@ try {
   assert.ok(snap.projections.values.permissions.currentValue);
   const renamed = await connection.dispatch('rename', { sessionId, title:'Offline MobileUI probe' });
   assert.equal(renamed.title, 'Offline MobileUI probe');
+  const search=await connection.dispatch('search',{query:'Offline MobileUI probe'});
+  assert.ok(Array.isArray(search.items));
+  assert.equal(typeof search.hasMore,'boolean');
+  console.log('Native search endpoint verified');
+  await assert.rejects(connection.dispatch('childFollow',{sessionId,childId:'unowned-child'}),/DSH_CHILD_UNAVAILABLE/);
+  console.log('Unowned child read rejected by native parent catalog');
   const permission = await connection.dispatch('permission', { sessionId, preset:'read-only' });
   console.log('Permission result:', JSON.stringify(permission));
   console.log('Native projection keys:', Object.keys(snap.projections.values));

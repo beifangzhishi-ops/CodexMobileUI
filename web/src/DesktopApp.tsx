@@ -26,6 +26,8 @@ import {
 import { sidebarPullDistance, SIDEBAR_PULL_THRESHOLD } from './sidebarPullRefresh';
 import { useLiveAgents } from './useLiveAgents';
 import { isDshSession, type AgentBackend } from './dshProtocol';
+import { DshChildren } from './DshChildren';
+import { DshQuestionPanel, type DshAnswer } from './DshQuestionPanel';
 import { useThreadSearch } from './useThreadSearch';
 import { MessageImage } from './MessageImage';
 import { ImageZoomSurface } from './ImageZoomSurface';
@@ -356,6 +358,17 @@ export default function DesktopApp() {
   const currentHost = active?.hostId ?? newHost;
   const currentBackend = active ? (active.backend ?? 'codex') : newBackend;
   const dshActive = currentBackend === 'dsh';
+  const [openedQuestion,setOpenedQuestion]=useState<string|null>(null);
+  const liveQuestions=Object.entries(live.dsh.questions).map(([key,q])=>({...q,key}));
+  const continuedQuestions=Object.entries(live.dsh.projections).flatMap(([key,v])=>{
+    const split=key.indexOf(':'),hostId=key.slice(0,split),sessionId=key.slice(split+1);
+    if(live.dsh.status[hostId]!=='online')return [];
+    const active=obj(v.userQuestions).active,inbox=obj(v.inbox);
+    const queued=[...(Array.isArray(inbox['next-step'])?inbox['next-step']:[]),...(Array.isArray(inbox['next-turn'])?inbox['next-turn']:[])].map(m=>obj(obj(m).source)).filter(m=>m.kind==='user-question-reply');
+    return (Array.isArray(active)?active:[]).map(obj).filter(q=>q.state==='continued'&&typeof q.callId==='string'&&Array.isArray(q.questions)&&!queued.some(m=>m.callId===q.callId)&&!liveQuestions.some(l=>l.hostId===hostId&&l.sessionId===sessionId&&l.callId===q.callId)).map(q=>({key:key+':'+q.callId,hostId,sessionId,eventId:undefined,callId:String(q.callId),questions:q.questions as unknown[]}));
+  });
+  const dshQuestions=[...liveQuestions,...continuedQuestions];
+  const openedDshQuestion=dshQuestions.find(q=>q.key===openedQuestion);
   const displayPlan = dshActive && active ? obj(live.dsh.projections[conversationKey(active.hostId,active.id)]?.plan).active === true : plan;
   function togglePlan(){if(dshActive&&active){void live.dsh.request(active.hostId,'plan',{sessionId:active.id,active:!displayPlan}).catch(()=>setNotice('DSH plan change not confirmed'));}else setPlan(v=>!v);}
   const currentStatus = dshActive ? live.dsh.status[currentHost] ?? 'connecting' : live.status[currentHost];
@@ -607,11 +620,11 @@ export default function DesktopApp() {
     (hostFilter === 'all' || item.hostId === hostFilter))
     .sort((a, b) => b.updatedAt - a.updatedAt), [sidebarConversations, pinnedIds, hostFilter]);
   const searchTerm = query.trim();
-  const threadSearch = useThreadSearch(searchOpen, searchTerm, live.status, live.request);
+  const threadSearch = useThreadSearch(searchOpen, searchTerm, live.status, live.request,live.dsh.status,live.dsh.request,live.dsh.conversations);
   const disconnectedSearchHosts = hosts.filter(({ id }) => live.status[id] !== 'online');
-  const searchConnected = disconnectedSearchHosts.length < hosts.length;
+  const searchConnected = disconnectedSearchHosts.length < hosts.length||Object.values(live.dsh.status).includes('online');
   const searchResults = !searchOpen || !searchConnected ? [] : searchTerm ? threadSearch.hits : conversations
-    .filter((item) => !item.archived && live.status[item.hostId] === 'online')
+    .filter((item) => !item.archived && (isDshSession(item.id)?live.dsh.status:live.status)[item.hostId] === 'online')
     .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 25)
     .map((conversation) => ({ conversation, snippet: undefined }));
   // Compute completed-turn actions once per message snapshot, rather than
@@ -2008,6 +2021,7 @@ export default function DesktopApp() {
               </Fragment>;
             })}
             {optimisticPositions.get(active.messages.length)?.map(renderOptimisticSubmission)}
+            {dshActive&&<DshChildren host={active.hostId} parent={active.id} catalog={live.dsh.projections[conversationKey(active.hostId,active.id)]?.subagentCatalog} online={currentStatus==='online'} request={live.dsh.request} subscribe={live.dsh.subscribeChild} onCollapse={resumeToLatest}/>}
             {isRunning && <ThinkingIndicator key={active.activeTurnId} startedAt={active.runningSinceMs}/>}
             </div></div>
             {showJump && <button className="jump-to-latest" type="button"
@@ -2273,8 +2287,10 @@ export default function DesktopApp() {
           </>}
           {searchResults.map(({ conversation: item, snippet }) => <button className="search-result"
             key={conversationKey(item.hostId,item.id)} onClick={() => chooseConversation(item.hostId, item.id, item)}>
-            <FileText size={19}/><span><strong>{item.title}</strong>{snippet && <small>{snippet}</small>}<small>{item.hostId} · {getProjectName(item.project, item.hostId) ?? '无项目'} · {dateLabel(item.updatedAt)}</small></span><ChevronRight size={17}/>
+            <FileText size={19}/><span><strong>{isDshSession(item.id)?'DSH ? ':''}{item.title}</strong>{snippet && <small>{snippet}</small>}<small>{item.hostId} · {getProjectName(item.project, item.hostId) ?? '无项目'} · {dateLabel(item.updatedAt)}</small></span><ChevronRight size={17}/>
           </button>)}
+          {threadSearch.bodyUnavailable && <p className="search-empty" role="status">DSH 正文索引不可用，当前仅搜索标题</p>}
+          {threadSearch.truncated && <p className="search-empty">DSH 结果已达上限，请缩小关键词</p>}
           {threadSearch.hasMore && <button className="search-result" disabled={threadSearch.pending} onClick={threadSearch.loadMore}>加载更多</button>}
         </div><div className="search-shortcut">Ctrl / ⌘ + K 搜索 <span>ESC 关闭</span></div>
       </div>
@@ -2414,6 +2430,8 @@ export default function DesktopApp() {
           <button type="submit" disabled={contextBusy}>保存</button></div>
       </form>
     </div>}
+    {dshQuestions.length>0&&<div className="dsh-question-launchers">{dshQuestions.map(q=><button key={q.key} type="button" onClick={()=>setOpenedQuestion(q.key)}>DSH ? {q.hostId} ? {conversations.find(c=>c.hostId===q.hostId&&c.id===q.sessionId)?.title??'Agent'} ? 待回答</button>)}</div>}
+    {openedDshQuestion&&!live.approval&&<DshQuestionPanel key={openedDshQuestion.key} questions={openedDshQuestion.questions} answer={(answers:DshAnswer[])=>openedDshQuestion.eventId?live.dsh.answerQuestion(openedDshQuestion.hostId,openedDshQuestion.eventId,answers):live.dsh.request(openedDshQuestion.hostId,'questionContinue',{sessionId:openedDshQuestion.sessionId,callId:openedDshQuestion.callId,answers})} onClose={()=>setOpenedQuestion(null)}/>}
     {live.approval && <div className="approval-overlay"><div className="approval-dialog">
       <ShieldCheck size={24}/><h2>Codex 请求人工审批</h2>
       <p>电脑：{live.approval.hostId}</p><p>操作：{live.approval.method}</p>

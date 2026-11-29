@@ -8,11 +8,14 @@ Development branch: feat/dsh-backend.
 - Shared web chat selects Codex or DSH. DSH exposes its own model catalog and permission presets. Native control projections drive model, plan, goal, queue and context display. DSH submits text and attachments using native input parts and upload receipts.
 - DSH has no quota or balance display, permanent delete or attached side-chat control. Archive uses the native archive operation.
 - Authentication and API key configuration take place on the computer in the dedicated DshHome. No account sign-in or credential editing interface in MobileUI.
+- Shared search combines native DSH and Codex hits; the DSH launcher supplies a fixed --patch overlay enabling the native in-memory SQLite index at first-search. Search failures retain title results and explicitly identify missing body results.
+- Direct-child catalog entries open bounded parent-authorized native streams with paged history. Question answers use native foreground wait claims or continued-question RPCs, validated against the actual pending questions.
 - Shared Settings selects the backend. DSH global AGENTS.md uses revision-checked writes in the dedicated home; Settings API edits native non-secret scalar fields with schema revisions.
 
 ## Validation
 - 6v Desktop snapshot launch, authenticated event stream, session list, workspace and session creation, follow, rename, archive, permission, skill catalog and file upload passed native offline probes.
 - Permission and plan commands, Settings mutation, global rule file saving and the native control baseline passed the protocol-only probe. No model inference was used; the new profile returned an empty model catalog.
-- Five DSH bridge and settings tests passed. Web production build and Gateway compilation passed.
-- Release work: validate actual turn streaming and approval results, attachments in completed turns, goal/queue/compaction, full history replay, search, native plugin and question interaction, subagent display, notifications, automation, path mapping, runtime lifecycle/cleanup and both-host end-to-end behavior. Advanced YAML editor remains to be implemented.
+- Seven DSH bridge, settings, child authorization and question validation tests passed. Web production build passed. Gateway compilation passed at the previous checkpoint.
+- 6v (0.2.1-rc.5) native offline search endpoint and unowned child rejection passed after enabling the index. noha (0.2.1-rc.2) contains the required method declarations; native runtime validation remains.
+- Release work: validate actual turn streaming and approval results, attachments in completed turns, goal/queue/compaction, full history replay, search results with populated histories, native plugin interaction, real question and subagent streams, notifications, automation, path mapping, runtime lifecycle/cleanup and both-host end-to-end behavior. Advanced YAML editor remains to be implemented.
 - Codex runtime cleanup is a separate task. Keep release changes isolated until validation is complete.

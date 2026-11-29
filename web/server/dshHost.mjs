@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, rename, rm, lstat, writeFile, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 
 const CLI = ['resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js'];
@@ -10,6 +11,7 @@ const EXE = 'DeepSeek Harness.exe';
 const REQUIRED = [EXE, 'resources/app.asar', 'resources/app.asar.unpacked', 'resources/runtime/primary-runtime/runtime.json', 'resources/runtime/cli/bin/dsh.cmd'];
 const SHA = /^[a-f0-9]{64}$/;
 const MAX_FRAME = 16 * 1024 * 1024;
+const SEARCH_PATCH = fileURLToPath(new URL('./dsh-search.patch.yml', import.meta.url));
 
 /** Immutable, complete Desktop carrier. Never extract or edit the installed ASAR. */
 export async function fingerprintDsh(root) {
@@ -109,7 +111,7 @@ export class DshHost {
       await mkdir(agents, { recursive: true });
       if ((await lstat(agents)).isSymbolicLink()) throw Error('DSH_HOME_INVALID');
       const child = this.spawnProcess(join(directory, EXE), [
-        '--expose-internals', join(directory, ...CLI), '--profile', 'web',
+        '--expose-internals', join(directory, ...CLI), '--profile', 'web', '--patch', SEARCH_PATCH,
         '--host', '127.0.0.1', '--port', '0', '--no-open',
       ], {
         cwd: this.root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],

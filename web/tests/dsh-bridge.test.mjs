@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { prepareDshRuntime } from '../server/dshHost.mjs';
-import { DshAgentConnection, validDshRequest } from '../server/dshBridge.mjs';
+import { DshAgentConnection, validDshRequest, validQuestionAnswer } from '../server/dshBridge.mjs';
 import { readDshRules, writeDshRules, settingMutationAllowed } from '../server/dshSettings.mjs';
 
 test('immutable DSH runtime reuses the exact fingerprint and rejects corrupted copies', async () => {
@@ -71,5 +71,48 @@ test('native Settings editing only allows known non-secret scalar slots and matc
   assert.equal(settingMutationAllowed(description,{...p,value:'false'}),false);
   assert.equal(validDshRequest({id:1,method:'account/startSignIn',params:{}}),false);
   assert.equal(validDshRequest({id:1,method:'rulesWrite',params:{text:'test',revision:'missing',path:'C:\\Windows'}}),false);
+});
+
+test('DSH child reads verify the native parent catalog and never accept a client-supplied mode', async () => {
+  const calls=[];
+  const peer={
+    call:async(method,args)=>{
+      calls.push([method,args]);
+      if(method==='session/projections')return {values:{subagentCatalog:[{id:'child-1',mode:'one-shot'},{id:'external',mode:'external'}]}};
+      return {records:[],hasMore:false};
+    },
+  };
+  const adapter=new DshAgentConnection(peer,{send(){},home:'unused'});
+  const p={sessionId:'parent-1',childId:'child-1',beforeSeq:1,throughSeq:4};
+  assert.equal(validDshRequest({id:1,method:'childPage',params:p}),true);
+  assert.equal(validDshRequest({id:1,method:'childPage',params:{...p,mode:'continuable'}}),false);
+  await adapter.dispatch('childPage',p);
+  assert.deepEqual(calls.at(-1),['session/page',{request:{address:{kind:'subagent',parentSessionId:'parent-1',childSessionId:'child-1',mode:'one-shot'},throughSeq:4,beforeSeq:1,maxMessages:100}}]);
+  await assert.rejects(adapter.dispatch('childPage',{...p,childId:'not-owned'}),/DSH_CHILD_UNAVAILABLE/);
+  await assert.rejects(adapter.dispatch('childPage',{...p,childId:'external'}),/DSH_CHILD_UNAVAILABLE/);
+});
+
+test('DSH questions accept only native question IDs, labels and cardinalities', async () => {
+  const questions=[{id:'q1',question:'Select one',options:[{label:'A'},{label:'B'}]},{id:'q2',question:'Select several',multiSelect:true,options:[{label:'X'},{label:'Y'}]}];
+  const answers=[{id:'q1',selected:['A']},{id:'q2',selected:['X','Y']}];
+  assert.equal(validQuestionAnswer(questions,answers),true);
+  assert.equal(validQuestionAnswer(questions,[{id:'q1',selected:['A','B']},answers[1]]),false);
+  assert.equal(validQuestionAnswer(questions,[{id:'q1',selected:['unknown']},answers[1]]),false);
+  assert.equal(validQuestionAnswer(questions,[{id:'q1',selected:['A'],custom:'extra'},answers[1]]),false);
+  assert.equal(validQuestionAnswer(questions,[answers[0],answers[0]]),false);
+  assert.equal(validQuestionAnswer(questions,[{id:'q1',selected:[],custom:'own answer'},answers[1]]),true);
+  assert.equal(validQuestionAnswer(questions,[answers[0]]),false);
+  let queued=false, answered=0;
+  const peer={call:async(method,args)=>{
+    if(method==='session/projections')return {values:{userQuestions:{active:[{callId:'call-1',state:'continued',questions}]},inbox:{'next-step':queued?[{source:{kind:'user-question-reply',callId:'call-1'}}]:[]}}};
+    assert.equal(method,'userQuestions/answer');
+    assert.deepEqual(args,{agentId:'parent-1',callId:'call-1',answer:{answers}});
+    answered++;queued=true;return true;
+  }};
+  const adapter=new DshAgentConnection(peer,{send(){},home:'unused'});
+  await adapter.dispatch('questionContinue',{sessionId:'parent-1',callId:'call-1',answers});
+  await assert.rejects(adapter.dispatch('questionContinue',{sessionId:'parent-1',callId:'call-1',answers}),/DSH_QUESTION_UNKNOWN/);
+  assert.equal(answered,1);
+  await assert.rejects(adapter.dispatch('questionAnswer',{eventId:'not-pending',answers}),/DSH_QUESTION_UNKNOWN/);
 });
 

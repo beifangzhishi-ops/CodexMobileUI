@@ -30,6 +30,9 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
   const [models,setModels] = useState<Record<HostId,NativeModel[]>>({});
   const [permissions,setPermissions] = useState<Record<HostId,NativePermission[]>>({});
   const [compactions,setCompactions] = useState<Record<string,import('./compaction').CompactionPhase>>({});
+  const [questions,setQuestions]=useState<Record<string,{hostId:HostId;sessionId:string;eventId:string;callId?:string;questions:unknown[]}>>({});
+  const childListeners=useRef(new Map<string,(frame:unknown)=>void>());
+  const subscribeChild=useCallback((host:HostId,parent:string,child:string,listener:(frame:unknown)=>void)=>{const k=key(host,parent)+':'+child;childListeners.current.set(k,listener);return()=>{if(childListeners.current.get(k)===listener)childListeners.current.delete(k);};},[]);
   const [approval,setApproval] = useState<{hostId:HostId; eventId:string; method:string; detail:string}|null>(null);
   const request = useCallback((host: HostId, method: string, params: Record<string,unknown> = {}, timeout=30_000):Promise<unknown> => {
     const p=peers.current.get(host);
@@ -120,6 +123,13 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
           const frame=obj(f.frame);
           if(frame.type==='baseline'){for(const [id,raw] of Object.entries(obj(obj(frame.value).projections))){const b=obj(raw);control(host,id,obj(b.values),Number(b.asOfSeq??-1));}}
           else if(frame.type==='projection'&&typeof frame.sessionId==='string'&&typeof frame.key==='string'&&typeof frame.seq==='number')control(host,frame.sessionId,{[frame.key]:frame.value},frame.seq);
+        }else if((f.type==='childSession'||f.type==='childEnded')&&typeof f.sessionId==='string'&&typeof f.childId==='string'){
+          childListeners.current.get(key(host,f.sessionId)+':'+f.childId)?.(f.type==='childSession'?f.frame:{type:'ended'});
+        }else if(f.type==='question'&&typeof f.eventId==='string'&&typeof f.sessionId==='string'&&Array.isArray(f.questions)){
+          const eventId=f.eventId,sessionId=f.sessionId,questionList=f.questions,callId=typeof f.callId==='string'?f.callId:undefined;
+          setQuestions(q=>({...q,[key(host,eventId)]:{hostId:host,sessionId,eventId,callId,questions:questionList}}));
+        }else if(f.type==='questionCancelled'&&typeof f.eventId==='string'){
+          const k=key(host,f.eventId);setQuestions(q=>{const next={...q};delete next[k];return next;});
         }else if(f.type==='sessionEnded'&&typeof f.sessionId==='string'){
           const id=f.sessionId;setConversations(all=>all.map(c=>c.hostId===host&&c.id===id?{...c,syncPending:true}:c));
         }else if(f.type==='session'&&typeof f.sessionId==='string'){
@@ -142,6 +152,7 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
         setConversations(all=>all.map(c=>c.hostId===host?{...c,syncPending:true}:c));
         setStatus(s=>({...s,[host]:'offline'}));
         setApproval(a=>a?.hostId===host?null:a);
+        setQuestions(q=>Object.fromEntries(Object.entries(q).filter(([,v])=>v.hostId!==host)));
         timers.push(window.setTimeout(()=>connect(host),5000));
       };
     };
@@ -205,7 +216,8 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
   const queues=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshQueue(v)]));
   const goals=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshGoal(v)]));
   const threadPermissions=Object.fromEntries(Object.entries(projections).map(([k,v])=>{const value=obj(v.permissions).currentValue;const mode:PermissionMode=value==='workspace-write'?'default':value==='read-only'?'read-only':value==='danger-full-access'?'full-access':'custom';return [k,mode];}));
-  return {status,conversations,models,permissions,approval,refresh,select,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,
+  return {status,conversations,models,permissions,approval,refresh,select,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,
+    answerQuestion:async(host:HostId,eventId:string,answers:unknown[])=>{await request(host,'questionAnswer',{eventId,answers});setQuestions(q=>{const next={...q};delete next[key(host,eventId)];return next;});},
     replyApproval:(decision:'accept'|'decline')=>{
       if(!approval)return;
       void request(approval.hostId,'approval',{eventId:approval.eventId,decision:decision==='accept'?'allowed-once':'rejected'}).then(()=>setApproval(null)).catch(()=>{});
