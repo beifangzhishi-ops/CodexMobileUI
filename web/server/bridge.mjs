@@ -22,6 +22,8 @@ import {
 } from './publicationPreview.mjs';
 import { VISUALIZE_FRAME_CSP, VISUALIZE_FRAME_VERSION, visualizeFrame } from './visualizeFrame.mjs';
 import { createHostRegistry } from './hostRegistry.mjs';
+import { DshHost } from './dshHost.mjs';
+import { attachDshBrowser, relayDshPeer } from './dshBridge.mjs';
 
 // This file is copied unchanged to noha's host-only bundle for agent mode.
 // Neither endpoint ever listens on a non-loopback interface.
@@ -96,6 +98,17 @@ let lastQuotaGuardStateJson = '';
 if (coordinator && !/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:4190$/.test(config.origin))
   throw Error('Invalid private IP configuration');
 const port = coordinator ? 4190 : 4191;
+// DSH is independently lazy-started and has no effect on Codex availability.
+let dshHost;
+async function dshProjectRoot(projectId) {
+  const value = await requestLocalGateway('project/read', { projectId });
+  const project = value?.project;
+  if (project?.id !== projectId || !Array.isArray(project.roots)) throw Error('PROJECT_UNAVAILABLE');
+  const first = project.roots[0];
+  const path = typeof first === 'string' ? first : first?.path;
+  if (typeof path !== 'string' || !/^[A-Za-z]:[\\/]/.test(path)) throw Error('PROJECT_ROOT_UNAVAILABLE');
+  return path;
+}
 const automationMethods = new Set([
   'automation/list', 'automation/inbox', 'automation/runs', 'automation/read',
   'automation/create', 'automation/update', 'automation/toggle',
@@ -121,7 +134,7 @@ async function requestLocalGateway(method, params) {
       handshakeTimeout: 10000, perMessageDeflate: false,
     });
     let settled = false;
-    const needsNativeRead = ['workspace/publication/publish', 'workspace/visualize/read'].includes(method) ||
+    const needsNativeRead = ['project/read', 'workspace/publication/publish', 'workspace/visualize/read'].includes(method) ||
       (['workspace/hostFileRead', 'workspace/hostFileWrite'].includes(method) && params?.kind === 'projectRules');
     let phase = 'connecting';
     const finish = (error, result) => {
@@ -1250,15 +1263,28 @@ server.on('upgrade', (req, socket, head) => {
   if (currentConnections >= 12) { reject(socket, 429); return; }
   if (coordinator) {
     if (!browserAuthorized(req) || req.headers.origin !== config.origin ||
-        (url.pathname === '/api/connect'
+        (['/api/connect', '/api/dsh'].includes(url.pathname)
           ? !hostRegistry.has(url.searchParams.get('host')) || url.searchParams.size !== 1
           : url.pathname !== '/api/notifications')) { reject(socket); return; }
-  } else if (url.pathname !== '/peer' || !privatePeerAuthorized(req)) { reject(socket); return; }
+  } else if (!['/peer', '/peer/dsh'].includes(url.pathname) || url.searchParams.size !== 0 || !privatePeerAuthorized(req)) { reject(socket); return; }
   wss.handleUpgrade(req, socket, head, (client) => {
     currentConnections++;
     client.once('close', () => { currentConnections--; });
     if (coordinator && url.pathname === '/api/notifications') {
       notificationFeed.subscribe(client);
+      return;
+    }
+    if (url.pathname === '/api/dsh' || url.pathname === '/peer/dsh') {
+      const id = coordinator ? url.searchParams.get('host') : localHostId;
+      if (id !== localHostId) {
+        const host = hostRegistry.get(id);
+        const peerUrl = new URL(host.peerUrl);
+        peerUrl.pathname = '/peer/dsh';
+        relayDshPeer(client, peerUrl.href, host.credential);
+      } else {
+        try { dshHost ??= new DshHost(); void attachDshBrowser(client, dshHost, dshProjectRoot); }
+        catch { client.close(1011, 'DSH unavailable'); }
+      }
       return;
     }
     if (coordinator && url.pathname === '/api/connect' && url.searchParams.get('host') !== '6v') {

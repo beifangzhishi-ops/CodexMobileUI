@@ -24,7 +24,8 @@ import {
   clampSidebarWidth, defaultSidebarPreferences, loadSidebarPreferences, saveSidebarPreferences,
 } from './sidebarPreferences';
 import { sidebarPullDistance, SIDEBAR_PULL_THRESHOLD } from './sidebarPullRefresh';
-import { useLiveCodex } from './useLiveCodex';
+import { useLiveAgents } from './useLiveAgents';
+import { isDshSession, type AgentBackend } from './dshProtocol';
 import { useThreadSearch } from './useThreadSearch';
 import { MessageImage } from './MessageImage';
 import { ImageZoomSurface } from './ImageZoomSurface';
@@ -172,7 +173,8 @@ function StatusMark({ status }: { status: Conversation['status'] }) {
 }
 
 export default function DesktopApp() {
-  const live = useLiveCodex();
+  const live = useLiveAgents();
+  const [newBackend,setNewBackend] = useState<AgentBackend>('codex');
   useEffect(() => {
     (window as Window & { ReactNativeWebView?: {
       postMessage: (value: string) => void
@@ -352,7 +354,11 @@ export default function DesktopApp() {
   const browserNotifications = useBrowserNotifications(view === 'chat' && active
     ? { hostId: active.hostId, threadId: active.id } : null);
   const currentHost = active?.hostId ?? newHost;
-  const currentQuota = live.rateQuota[currentHost] ?? null;
+  const currentBackend = active ? (active.backend ?? 'codex') : newBackend;
+  const dshActive = currentBackend === 'dsh';
+  const currentStatus = dshActive ? live.dsh.status[currentHost] ?? 'connecting' : live.status[currentHost];
+  const modelPreferenceKey = currentBackend + ':' + currentHost;
+  const currentQuota = dshActive ? null : live.rateQuota[currentHost] ?? null;
   const quotaGuardState = live.quotaGuard;
   useEffect(() => {
     if (!quotaDetail) return;
@@ -463,21 +469,21 @@ export default function DesktopApp() {
     composeRef.current?.focus();
     requestAnimationFrame(() => composeRef.current?.setSelectionRange(caret, caret));
   }
-  const availableModels = live.models[currentHost] ?? [];
+  const availableModels = (dshActive ? live.dsh.models : live.models)[currentHost] ?? [];
   const selectedModel = (active?.model
     ? availableModels.find((item) => item.id === active.model || item.model === active.model)
-    : availableModels.find((item) => item.id === modelByHost[currentHost])) ??
+    : availableModels.find((item) => item.id === modelByHost[modelPreferenceKey])) ??
     availableModels.find((item) => item.isDefault) ?? availableModels[0];
   const availableEfforts = selectedModel?.efforts ?? [];
   const effortLabels: Record<string, string> = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: 'Max', ultra: 'Ultra' };
-  const desiredEffort = active ? active.reasoningEffort : effortByHost[currentHost];
+  const desiredEffort = active ? active.reasoningEffort : effortByHost[modelPreferenceKey];
   const effectiveEffort = desiredEffort && availableEfforts.includes(desiredEffort)
     ? desiredEffort : selectedModel?.defaultEffort ?? '';
   const modelChangePending = Boolean(active && modelWorkingFor === conversationKey(active.hostId, active.id));
   function applyModelSelection(modelId: string, effort: string) {
     if (!active) {
-      setModelByHost((current) => ({ ...current, [currentHost]: modelId }));
-      setEffortByHost((current) => ({ ...current, [currentHost]: effort }));
+      setModelByHost((current) => ({ ...current, [modelPreferenceKey]: modelId }));
+      setEffortByHost((current) => ({ ...current, [modelPreferenceKey]: effort }));
       return;
     }
     if (modelChangePending) return;
@@ -513,7 +519,7 @@ export default function DesktopApp() {
     });
   }
   useEffect(() => {
-    if (live.status[currentHost] !== 'online') return;
+    if (currentStatus !== 'online') return;
     let liveEffect = true;
     void Promise.allSettled([
       live.request(currentHost, 'app/list', { limit: 100, forceRefetch: true }),
@@ -533,7 +539,7 @@ export default function DesktopApp() {
   const selectedPermission = nextPermission ?? currentPermission;
   const CurrentPermissionIcon = permissionIcons[selectedPermission ?? 'custom'];
   const { prepareAttachments } = live;
-  const connected = live.status[currentHost] === 'online';
+  const connected = currentStatus === 'online';
   const [retryUpload, setRetryUpload] = useState(0);
   const [prepared, setPrepared] = useState<{
     host: HostId;
@@ -543,7 +549,7 @@ export default function DesktopApp() {
   } | null>(null);
   const [preparingProgress, setPreparingProgress] = useState<number | null>(null);
   const [preparingFailed, setPreparingFailed] = useState(false);
-  const attachmentsDisabled = Boolean(active && followUpMode === 'queue');
+  const attachmentsDisabled = dshActive || Boolean(active && followUpMode === 'queue');
   const hasDraftAttachments = pastedImages.length + pastedDocuments.length > 0;
   const readyAttachments = prepared?.host === currentHost && prepared.images === pastedImages &&
     prepared.documents === pastedDocuments ? prepared.result : undefined;
@@ -989,6 +995,7 @@ export default function DesktopApp() {
   function chooseConversation(hostId: HostId, id: string, searchHit?: Conversation) {
     const item = conversations.find((c) => c.hostId === hostId && c.id === id) ?? searchHit;
     if (!item) return;
+    setNewBackend(isDshSession(id) ? 'dsh' : 'codex');
     setActiveId(conversationKey(hostId, id)); setNewHost(item.hostId); setNewProject(item.project);
     setSidePanelFor((old) => old === conversationKey(hostId, id) ? old : null);
     setUnreadThreads((old) => {
@@ -1193,7 +1200,7 @@ export default function DesktopApp() {
   function send() {
     if (sendBusy.current || stopping || pendingPermission || compacting) return;
     if (stopMode) { stopTurn(); return; }
-    if (live.status[currentHost] !== 'online') { setNotice('电脑尚未连接，消息仍保留在输入框'); return; }
+    if (currentStatus !== 'online') { setNotice('电脑尚未连接，消息仍保留在输入框'); return; }
     const value = draft.trim();
     const nativeMentions = selectedNativeMentions(value, chosenMentions[mentionSelectionKey] ?? []);
     if (!value && !hasDraftAttachments) return;
@@ -1219,6 +1226,7 @@ export default function DesktopApp() {
     }, active?.messages ?? []));
     setUploadProgress(hasAttachments ? 100 : null);
     void live.send(sendingHost, active?.id ?? null, currentProject, value, {
+      backend: currentBackend,
       pathHosts,
       model: selectedModel?.id, effort: effectiveEffort || undefined,
       mentions: nativeMentions,
@@ -1337,7 +1345,7 @@ export default function DesktopApp() {
     if (pendingPermission || submitting) return;
     const profile = mode === 'default' || mode === 'auto-review' ? ':workspace' :
       mode === 'read-only' ? ':read-only' : mode === 'full-access' ? ':danger-full-access' : null;
-    if (profile && !(live.permissions[currentHost] ?? []).some((p) => p.id === profile && p.allowed)) {
+    if (profile && !((dshActive ? live.dsh.permissions : live.permissions)[currentHost] ?? []).some((p) => p.id === profile && p.allowed)) {
       setNotice('电脑的原生权限配置未允许此选项');
       return;
     }
@@ -1363,6 +1371,7 @@ export default function DesktopApp() {
       sendBusy.current = true;
       setGoalWorking(true); setSubmitting(true);
       void live.send(currentHost, null, currentProject, '', {
+        backend: currentBackend,
         model: selectedModel?.id, effort: effectiveEffort || undefined,
         permissionMode: permission, goal: objective,
         onCreated: (id) => setActiveId(conversationKey(currentHost, id)),
@@ -1493,7 +1502,7 @@ export default function DesktopApp() {
         onClick={() => chooseConversation(item.hostId, item.id)}>
         <span className="conversation-name" onDoubleClick={(event) => {
           event.preventDefault(); event.stopPropagation(); beginInlineRename(item, location);
-        }}>{item.title}</span>
+        }}>{isDshSession(item.id) ? 'DSH ? ' : ''}{item.title}</span>
         <span className="conversation-end">{!nested && <span className="conversation-host">{item.hostId}</span>}<StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} /></span>
       </button>}
       <div className="conversation-row-actions">
@@ -1766,7 +1775,7 @@ export default function DesktopApp() {
         </div>
         <div className="sidebar-footer">
           <button className="new-chat-button" aria-label="新建聊天" title="新建聊天" onClick={() => createNewChat()}><ComposeIcon size={20}/></button>
-          <div className="quota-ring-group">
+          {!dshActive && <div className="quota-ring-group">
             <WebQuotaRing kind="fiveHour" label="5小时" quota={currentQuota}
               onClick={() => {
                 setPopup(null); setQuotaDetail('fiveHour');
@@ -1779,7 +1788,7 @@ export default function DesktopApp() {
                 void live.refreshQuotaGuard().catch(() => undefined);
                 void live.refreshRateQuota(currentHost).catch(() => undefined);
               }} />
-          </div>
+          </div>}
           <button data-popup-trigger className="profile-button" aria-label="设置" title="设置" onClick={() => setPopup(popup === 'account' ? null : 'account')}><span className="profile-mark">C</span></button>
           {popup === 'account' && <div className="popover account-popover"><span className="popover-heading">Codex 工作台</span>
           {typeof (window as Window & { ReactNativeWebView?: { postMessage: (value: string) => void } }).ReactNativeWebView?.postMessage === 'function' &&
@@ -1810,8 +1819,8 @@ export default function DesktopApp() {
           <div className="top-title">{view === 'tasks' ? '定时任务' : getProjectName(currentProject, currentHost) ?? (active ? active.title : 'Codex')}<span className="title-secondary">{view === 'chat' ? ' / ' + currentHost : ''}</span></div>
         </div>
         <div className="topbar-right">
-          <span className="preview-tag"><span className={'preview-dot ' + live.status[currentHost]} />{live.status[currentHost] === 'online' ? '已连接 ' + currentHost : live.status[currentHost] === 'connecting' ? '连接中' : '未连接 ' + currentHost}</span>
-          {view === 'chat' && active && !active.attachedToThreadId && <button type="button" className="top-icon side-chat-trigger"
+          <span className="preview-tag"><span className={'preview-dot ' + currentStatus} />{currentStatus === 'online' ? '已连接 ' + currentHost : currentStatus === 'connecting' ? '连接中' : '未连接 ' + currentHost}</span>
+          {view === 'chat' && active && !dshActive && !active.attachedToThreadId && <button type="button" className="top-icon side-chat-trigger"
             title="旁路对话" aria-label="旁路对话" aria-expanded={sidePanelOpen}
             onMouseDown={(e) => { if (window.getSelection()?.toString().trim()) e.preventDefault(); }}
             onClick={openSideChat}><PanelRightOpen size={20}/></button>}
@@ -1833,7 +1842,7 @@ export default function DesktopApp() {
               </button>
               <button onClick={() => actionForCurrent('pin')}><Pin size={16}/>{pinnedIds.includes(conversationKey(active.hostId,active.id)) ? '取消置顶' : '置顶'}</button>
               <button disabled={editingThread} onClick={() => actionForCurrent('archive')}><Archive size={16}/>{active.archived ? '取消归档' : '归档'}</button>
-              <button disabled={editingThread} className="danger-action" onClick={() => actionForCurrent('delete')}><Trash2 size={16}/>删除</button>
+              {!dshActive && <button disabled={editingThread} className="danger-action" onClick={() => actionForCurrent('delete')}><Trash2 size={16}/>删除</button>}
             </> : <button onClick={() => { setPopup(null); }}><ComposeIcon size={16}/>尚无当前会话</button>}
           </div>}
         </div>
@@ -2012,7 +2021,7 @@ export default function DesktopApp() {
              </div>}
           <div className="composer-zone"><div className="composer-shell">
             {active && <div className="composer-followup">
-              <span>{live.status[currentHost] === 'online' ? '已连接 ' + currentHost : '电脑离线 · 请刷新核对'}</span>
+              <span>{currentStatus === 'online' ? '已连接 ' + currentHost : '电脑离线 · 请刷新核对'}</span>
               {live.errors[currentHost] && <span className="composer-sync-error">{live.errors[currentHost]}</span>}
               <select aria-label="后续消息处理方式" value={followUpMode} onChange={(event) =>
                 setFollowUpMode(event.target.value === 'queue' ? 'queue' : 'steer')}>
@@ -2118,8 +2127,9 @@ export default function DesktopApp() {
                   </button>
                 </div>
                 <div className="composer-actions-right">
+                  {!active && <button type="button" className="composer-host-selector" onClick={() => { if(newBackend==='codex'){live.enableDsh();setNewBackend('dsh');setPlan(false);setGoal('');clearImages();setPermission('default');}else setNewBackend('codex'); setPopup(null); }} title="Agent">{dshActive?'DSH':'Codex'}</button>}
                   <button data-popup-trigger className="composer-host-selector" onClick={() => setPopup(popup === 'project' ? null : 'project')} title="选择电脑或项目"><Monitor size={14}/>{currentHost}<ChevronDown size={13}/></button>
-                  {active && <button type="button"
+                  {active && !dshActive && <button type="button"
                     data-popup-trigger="context" className="context-usage-button"
                     aria-label={contextPercent === null ? '上下文窗口，查看详情' : '上下文窗口占用 ' + contextPercent + '%，查看详情'}
                     aria-expanded={popup === 'context'}
@@ -2163,7 +2173,7 @@ export default function DesktopApp() {
                     {!active.messages.length && <small>暂无可压缩的历史记录</small>}
                   </div>}
                   <button className={'send-button' + (stopMode ? ' stop-mode' : '')}
-                    disabled={composerBusy || (stopMode ? !active?.activeTurnId : !canSend || (hasDraftAttachments && (attachmentsDisabled || !readyAttachments))) || live.status[currentHost] !== 'online'}
+                    disabled={composerBusy || (stopMode ? !active?.activeTurnId : !canSend || (hasDraftAttachments && (attachmentsDisabled || !readyAttachments))) || currentStatus !== 'online'}
                     aria-label={composerBusy ? '等待服务器确认' : stopMode ? '停止当前轮次' : '发送消息'}
                     title={stopMode ? '停止当前轮次' : '发送到 ' + currentHost} onClick={send}>
                     {composerBusy ? <span className="send-spinner"/> : stopMode ? <Square size={16} fill="currentColor"/> : <ArrowUp size={21}/>}
@@ -2173,13 +2183,13 @@ export default function DesktopApp() {
               {popup === 'add' && <div ref={addMenuRef} className="popover composer-popover add-popover"><span className="popover-heading">{attachmentsDisabled ? "排队模式只支持文本" : "添加到消息"}</span>
                 <button disabled={attachmentsDisabled} onClick={() => { fileRef.current?.click(); setPopup(null); }}><Image size={18}/>照片</button>
                 <button disabled={attachmentsDisabled} onClick={() => { documentRef.current?.click(); setPopup(null); }}><FileText size={18}/>上传文件</button>
-                <button onClick={() => { setPlan(!plan); setPopup(null); }}><ListTodo size={18}/>{plan ? '退出计划模式' : '计划模式'}</button>
-                <button onClick={() => { setGoalDraft(displayedGoal); setGoalEditor(true); setPopup(null); }}><Target size={18}/>目标</button>
+                {!dshActive && <button onClick={() => { setPlan(!plan); setPopup(null); }}><ListTodo size={18}/>{plan ? '退出计划模式' : '计划模式'}</button>}
+                {!dshActive && <button onClick={() => { setGoalDraft(displayedGoal); setGoalEditor(true); setPopup(null); }}><Target size={18}/>目标</button>}
               </div>}
               {popup === 'permission' && <div className="popover composer-popover permission-popover"><span className="popover-heading">{nextPermission && followUpMode === "queue"
                 ? "服务器排队消息沿用当前权限" : "审批权限"}</span>
                 {permissionKey && live.customPermissionChanged[permissionKey] && <p className="popover-footnote">上次选择：自定义；当前原生权限已变化。</p>}
-                {(['default','auto-review','read-only','full-access','custom'] as PermissionMode[]).map((mode) => {
+                {((dshActive ? ['default','read-only','full-access'] : ['default','auto-review','read-only','full-access','custom']) as PermissionMode[]).map((mode) => {
                   const PermissionIcon = permissionIcons[mode];
                   return <button key={mode} disabled={submitting || pendingPermission !== null} onClick={() => selectPermission(mode)}>
                     <PermissionIcon size={17} color={mode === 'full-access' ? '#ce922f' : undefined}/>{permissionLabels[mode]}
@@ -2314,10 +2324,10 @@ export default function DesktopApp() {
             '标为已读' : '标为未读', unreadThreads[conversationKey(contextThread.hostId, contextThread.id)] ?
               Eye : EyeOff, () => markUnread(contextThread.hostId, contextThread.id,
                 !unreadThreads[conversationKey(contextThread.hostId, contextThread.id)]))}
-          <button role="menuitem" disabled={contextBusy}
+          {!isDshSession(contextThread.id) && <button role="menuitem" disabled={contextBusy}
             onClick={() => setContextMenu((old) => old ? { ...old, page: 'projects' } : old)}>
             <FolderInput size={16}/><span>移动到项目</span><ChevronRight size={16} className="context-menu-check"/>
-          </button>
+          </button>}
           {contextOption('在聊天中查找', Search, () => {
             openChatFind(contextThread.hostId, contextThread.id);
           })}
@@ -2343,7 +2353,7 @@ export default function DesktopApp() {
           <div className="context-menu-separator"/>
           {contextOption(contextThread.archived ? '取消归档' : '归档', Archive,
             () => void modifyThread(contextThread, 'archive'))}
-          {contextOption('删除对话', Trash2, () => void modifyThread(contextThread, 'delete'),
+          {!isDshSession(contextThread.id) && contextOption('删除对话', Trash2, () => void modifyThread(contextThread, 'delete'),
             false, true)}
         </> : contextProject ? <>
           <div className="context-menu-caption">{contextProject.name}</div>

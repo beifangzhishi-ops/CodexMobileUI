@@ -1,0 +1,269 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, lstat, realpath } from 'node:fs/promises';
+import { join, isAbsolute } from 'node:path';
+import { WebSocket } from 'ws';
+
+const ID = /^[A-Za-z0-9_-]{1,128}$/;
+const ident = value => typeof value === 'string' && ID.test(value);
+const obj = value => value && typeof value === 'object' && !Array.isArray(value);
+const bounded = (value, max) => typeof value === 'string' && value.length <= max && value.trim().length > 0 && !value.includes('\0');
+const exact = (value, keys) => obj(value) && Object.keys(value).every(key => keys.includes(key));
+const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const data = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= Math.ceil(max / 3) * 4 && value.length % 4 === 0 && BASE64.test(value);
+const imgTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const request = value => ({ request: value });
+const session = sessionId => request({ sessionId });
+const known = new Set(['list', 'models', 'permissions', 'account', 'settings', 'plugins', 'create',
+  'follow', 'unfollow', 'page', 'prompt', 'upload', 'rename', 'archive', 'cancel',
+  'model', 'permission', 'compact', 'fork', 'queue', 'goal', 'search', 'approval', 'skills', 'attachment']);
+
+/** Explicit MobileUI operations, not a native RPC proxy. */
+export function validDshRequest(message) {
+  if (!obj(message) || !integer(message.id, 1, Number.MAX_SAFE_INTEGER) || !known.has(message.method) ||
+      !exact(message, ['id','method','params']) || !obj(message.params)) return false;
+  const p = message.params;
+  switch (message.method) {
+    case 'list': case 'models': case 'permissions': case 'account': case 'settings': case 'plugins':
+      return exact(p, []);
+    case 'create':
+      return exact(p, ['projectId']) && (p.projectId === null || ident(p.projectId));
+    case 'follow': case 'unfollow': case 'cancel': case 'compact': case 'skills':
+      return exact(p, ['sessionId']) && ident(p.sessionId);
+    case 'page':
+      return exact(p, ['sessionId','beforeSeq','throughSeq']) && ident(p.sessionId) &&
+        integer(p.beforeSeq, 0, Number.MAX_SAFE_INTEGER) && integer(p.throughSeq, p.beforeSeq, Number.MAX_SAFE_INTEGER);
+    case 'rename':
+      return exact(p, ['sessionId','title']) && ident(p.sessionId) && bounded(p.title, 80) && !/[\r\n]/.test(p.title);
+    case 'archive':
+      return exact(p, ['sessionId','archived']) && ident(p.sessionId) && typeof p.archived === 'boolean';
+    case 'search': return exact(p, ['query']) && bounded(p.query, 200);
+    case 'model':
+      return exact(p, ['sessionId','provider','model','reasoningEffort']) && ident(p.sessionId) &&
+        bounded(p.provider, 128) && bounded(p.model, 256) &&
+        (p.reasoningEffort === undefined || bounded(p.reasoningEffort, 128));
+    case 'permission':
+      return exact(p, ['sessionId','preset']) && ident(p.sessionId) && bounded(p.preset, 64) && /^[\w-]+$/.test(p.preset);
+    case 'fork':
+      return exact(p, ['sessionId','atSeq']) && ident(p.sessionId) &&
+        (p.atSeq === undefined || integer(p.atSeq, 0, Number.MAX_SAFE_INTEGER));
+    case 'queue':
+      return exact(p, ['sessionId','itemId','action']) && ident(p.sessionId) && ident(p.itemId) && ['remove','steer'].includes(p.action);
+    case 'goal':
+      return exact(p, ['sessionId','action','objective']) && ident(p.sessionId) &&
+        (p.action === 'set' ? bounded(p.objective, 4000) : ['clear','resume','pause'].includes(p.action) && p.objective === undefined);
+    case 'approval':
+      return exact(p, ['eventId','decision']) && bounded(p.eventId, 256) && ['allowed-once','rejected','cancelled'].includes(p.decision);
+    case 'upload':
+      return exact(p, ['sessionId','data','name']) && ident(p.sessionId) && bounded(p.name, 255) && data(p.data, 8 * 1024 * 1024);
+    case 'attachment':
+      return exact(p, ['sessionId','attachmentId']) && ident(p.sessionId) && bounded(p.attachmentId, 256);
+    case 'prompt':
+      return exact(p, ['sessionId','requestId','mode','content']) && ident(p.sessionId) && ident(p.requestId) &&
+        ['queue','steer'].includes(p.mode) && Array.isArray(p.content) && p.content.length >= 1 && p.content.length <= 5 &&
+        p.content.filter(x => x?.type === 'text').length <= 1 && p.content.reduce((sum,x) => sum + (typeof x?.data === 'string' ? x.data.length : 0),0) <= 12 * 1024 * 1024 && p.content.every(x => {
+          if (x?.type === 'text') return exact(x, ['type','text']) && bounded(x.text, 12000);
+          if (x?.type === 'image') return exact(x, ['type','data','mediaType','name']) && imgTypes.has(x.mediaType) &&
+            data(x.data, 4 * 1024 * 1024) && (x.name === undefined || bounded(x.name, 255));
+          return x?.type === 'file' && exact(x, ['type','receiptId']) && bounded(x.receiptId, 256);
+        });
+    default: return false;
+  }
+}
+
+export class DshAgentConnection {
+  #streams = new Map();
+  #receipts = new Map();
+  #pending = new Map();
+  #eventClient = null;
+  #eventReady = null;
+  #eventCancel = null;
+  constructor(peer, { send, resolveProject, home }) {
+    this.peer = peer; this.send = send; this.resolveProject = resolveProject; this.home = home;
+  }
+  async start() {
+    this.#eventReady = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('DSH_EVENTS_TIMEOUT')), 10_000);
+      this.#eventCancel = this.peer.stream('$events', {}, event => {
+        if (!this.#eventClient) {
+          if (event?.type !== 'ready' || typeof event.clientId !== 'string') return;
+          this.#eventClient = event.clientId;
+          clearTimeout(timer); resolve();
+          return;
+        }
+        if (event.type === 'waterfall') {
+          if (event.event === 'approval/request' && this.#pending.size < 64) {
+            this.#pending.set(event.eventId, event);
+            this.send({ type: 'approval', eventId: event.eventId, sessionId: event.agentId,
+              detail: { toolName: event.request?.toolName, reason: event.request?.reason, displayReason: event.request?.displayReason } });
+          } else {
+            // Other waterfalls (including unsupported interactive features)
+            // remain under native control; never synthesize acceptance.
+            void this.#answer(event.eventId, { kind: 'next' }).catch(() => {});
+          }
+        } else if (event.type === 'cancel') {
+          this.#pending.delete(event.eventId); this.send({ type: 'approvalCancelled', eventId: event.eventId });
+        } else if (event.type === 'emit' && /^api-session\/(activity|added|removed|status|error)$/.test(event.event))
+          this.send({ type: 'listChanged' });
+      }, error => { clearTimeout(timer); reject(error || Error('DSH_EVENTS_ENDED')); this.send({ type: 'disconnected' }); });
+    });
+    await this.#eventReady;
+  }
+  #answer(eventId, outcome) {
+    return this.peer.call('$events/result', { clientId: this.#eventClient, eventId, outcome });
+  }
+  async dispatch(method, p) {
+    const peer = this.peer;
+    switch (method) {
+      case 'list': {
+        const [sessions, workspaces] = await Promise.all([
+          peer.call('session/list', { _request: {} }), peer.first('workspace/follow'),
+        ]);
+        if (!Array.isArray(sessions?.items) || workspaces?.type !== 'baseline') throw Error('DSH_LIST_INVALID');
+        return { sessions, workspaces: workspaces.value };
+      }
+      case 'models': return peer.call('session/modelCatalog');
+      case 'permissions': return peer.call('permissionPresets/catalog');
+      case 'account': return peer.call('account/getState');
+      case 'settings': return peer.call('settings/describe');
+      case 'plugins': return peer.call('pluginInventory/list');
+      case 'create': {
+        let cwd;
+        if (p.projectId === null) {
+          cwd = join(this.home, 'workspaces', randomUUID());
+          await mkdir(cwd, { recursive: true });
+        } else cwd = await this.resolveProject(p.projectId);
+        if (typeof cwd !== 'string' || !isAbsolute(cwd) || !(await lstat(cwd)).isDirectory() || (await lstat(cwd)).isSymbolicLink())
+          throw Error('DSH_PROJECT_INVALID');
+        cwd = await realpath(cwd);
+        if (p.projectId === null) return peer.call('session/create', request({ cwd }));
+        const value = await peer.call('workspace/create', request({ path: cwd }));
+        if (!ident(value?.workspace?.workspaceId)) throw Error('DSH_WORKSPACE_UNCONFIRMED');
+        return peer.call('session/create', request({ workspaceId: value.workspace.workspaceId }));
+      }
+      case 'follow': {
+        if (this.#streams.has(p.sessionId)) this.#streams.get(p.sessionId)();
+        if (this.#streams.size >= 8 && !this.#streams.has(p.sessionId)) throw Error('DSH_FOLLOW_LIMIT');
+        return new Promise((resolve, reject) => {
+          let first = true;
+          const timer = setTimeout(() => { this.#streams.get(p.sessionId)?.(); this.#streams.delete(p.sessionId); reject(Error('DSH_FOLLOW_TIMEOUT')); }, 15_000);
+          const stop = peer.stream('session/follow', request({ address: { kind: 'session', sessionId: p.sessionId }, assistantStream: true, maxMessages: 100 }), frame => {
+            if (first) {
+              first = false; clearTimeout(timer);
+              if (frame?.type !== 'snapshot' || frame.header?.id !== p.sessionId) { stop(); this.#streams.delete(p.sessionId); reject(Error('DSH_SNAPSHOT_INVALID')); return; }
+              resolve(frame);
+            } else this.send({ type: 'session', sessionId: p.sessionId, frame });
+          }, error => {
+            clearTimeout(timer); this.#streams.delete(p.sessionId);
+            if (first) reject(error || Error('DSH_FOLLOW_ENDED'));
+            else this.send({ type: 'sessionEnded', sessionId: p.sessionId });
+          });
+          this.#streams.set(p.sessionId, stop);
+        });
+      }
+      case 'unfollow': this.#streams.get(p.sessionId)?.(); this.#streams.delete(p.sessionId); return {};
+      case 'page': return peer.call('session/page', request({ address: { kind: 'session', sessionId: p.sessionId }, throughSeq: p.throughSeq, beforeSeq: p.beforeSeq, maxMessages: 100 }));
+      case 'prompt': {
+        for (const part of p.content) if (part.type === 'file' && this.#receipts.get(part.receiptId) !== p.sessionId) throw Error('DSH_FILE_RECEIPT_INVALID');
+        const result = await peer.call('session/prompt', request(p));
+        if (result?.accepted !== true) throw Error('DSH_PROMPT_UNCONFIRMED');
+        for (const part of p.content) if (part.type === 'file') this.#receipts.delete(part.receiptId);
+        return result;
+      }
+      case 'upload': {
+        if (this.#receipts.size >= 32) throw Error('DSH_UPLOAD_LIMIT');
+        const result = await peer.call('fileUploads/upload', { agentId: p.sessionId, request: { name: p.name, data: p.data } });
+        if (typeof result?.receiptId !== 'string') throw Error('DSH_UPLOAD_UNCONFIRMED');
+        this.#receipts.set(result.receiptId, p.sessionId);
+        return { receiptId: result.receiptId };
+      }
+      case 'rename': return peer.call('session/rename', request(p));
+      case 'archive': return peer.call(p.archived ? 'workspace/archiveSession' : 'workspace/unarchiveSession', session(p.sessionId));
+      case 'cancel': return peer.call('session/cancel', session(p.sessionId));
+      case 'search': return peer.call('session/search', request(p));
+      case 'model': {
+        const catalog = await peer.call('session/modelCatalog');
+        const model = catalog?.groups?.find(g => g.id === p.provider)?.models?.find(m => m.id === p.model);
+        if (!model || (p.reasoningEffort !== undefined && !model.reasoning?.efforts?.some(e => e.id === p.reasoningEffort))) throw Error('DSH_MODEL_UNAVAILABLE');
+        return peer.call('session/selectModel', request(p));
+      }
+      case 'permission': {
+        const catalog = await peer.call('permissionPresets/catalog');
+        if (!catalog?.options?.some(o => o.value === p.preset)) throw Error('DSH_PERMISSION_UNAVAILABLE');
+        return peer.call('commands/execute', { agentId: p.sessionId, line: '/permission ' + p.preset, submittedAttachments: [] });
+      }
+      case 'compact': return peer.call('commands/execute', { agentId: p.sessionId, line: '/compact', submittedAttachments: [] }, { timeout: 120_000 });
+      case 'fork': return peer.call('session/fork', request({ ...p, allowMigration: false }));
+      case 'queue': return peer.call('session/updateQueue', request({ sessionId: p.sessionId, itemId: p.itemId, action: { kind: p.action } }));
+      case 'goal': {
+        const current = await peer.call('goals/get', { agentId: p.sessionId });
+        const agentId = p.sessionId;
+        if (p.action === 'set' && !current) return peer.call('goals/create', { agentId, request: { objective: p.objective } });
+        if (!current) throw Error('DSH_GOAL_NOT_FOUND');
+        const ref = { id: current.id, revision: current.revision };
+        return p.action === 'set' ? peer.call('goals/edit', { agentId, ref, request: { objective: p.objective } })
+          : peer.call('goals/' + p.action, { agentId, ref });
+      }
+      case 'approval': {
+        if (!this.#pending.has(p.eventId)) throw Error('DSH_APPROVAL_UNKNOWN');
+        await this.#answer(p.eventId, { kind: 'result', value: p.decision });
+        this.#pending.delete(p.eventId);
+        return {};
+      }
+      case 'skills': return peer.call('skills/list', session(p.sessionId));
+      case 'attachment': return peer.call('session/attachment', request(p));
+      default: throw Error('DSH_METHOD_UNAVAILABLE');
+    }
+  }
+  close() {
+    for (const stop of this.#streams.values()) stop();
+    this.#streams.clear(); this.#receipts.clear(); this.#pending.clear();
+    this.#eventCancel?.(); this.peer.close();
+  }
+}
+
+export async function attachDshBrowser(browser, host, resolveProject) {
+  let connection;
+  const safeSend = value => { if (browser.readyState === WebSocket.OPEN) browser.send(JSON.stringify(value)); };
+  const close = () => connection?.close();
+  browser.once('close', close);
+  try {
+    const peer = await host.connect();
+    connection = new DshAgentConnection(peer, { send: safeSend, resolveProject, home: host.home });
+    if (browser.readyState !== WebSocket.OPEN) return close();
+    peer.socket.once('close', () => browser.close(1011, 'DSH disconnected'));
+    await connection.start();
+    safeSend({ type: 'ready' });
+  } catch {
+    close(); browser.close(1011, 'DSH unavailable'); return;
+  }
+  const pending = new Set();
+  browser.on('message', (bytes, binary) => {
+    if (binary || bytes.length > 16 * 1024 * 1024) return browser.close(1009);
+    let message;
+    try { message = JSON.parse(bytes.toString()); } catch { return browser.close(1003); }
+    if (!validDshRequest(message) || pending.has(message.id) || pending.size >= 16) {
+      if (Number.isSafeInteger(message?.id)) safeSend({ id: message.id, error: 'DSH_REQUEST_REJECTED' });
+      return;
+    }
+    pending.add(message.id);
+    void connection.dispatch(message.method, message.params)
+      .then(result => safeSend({ id: message.id, result: result ?? null }))
+      .catch(error => safeSend({ id: message.id, error: /^([A-Z0-9_]+|[\w-]+\/[\w-]+)$/.test(error?.message) ? error.message : 'DSH_REQUEST_UNCONFIRMED' }))
+      .finally(() => pending.delete(message.id));
+  });
+}
+
+/** Coordinator forwards a DSH connection only to the registered private peer. */
+export function relayDshPeer(browser, url, credential) {
+  const upstream = new WebSocket(url, { headers: { Authorization: 'Bearer ' + credential }, handshakeTimeout: 10_000, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false });
+  upstream.on('message', (data, binary) => { if (browser.readyState === WebSocket.OPEN && !binary) browser.send(data, { binary: false }); });
+  browser.on('message', (data, binary) => {
+    if (upstream.readyState !== WebSocket.OPEN || binary) return browser.close(1008);
+    upstream.send(data, { binary: false });
+  });
+  browser.once('close', () => upstream.close());
+  upstream.once('close', () => browser.close(1011, 'DSH peer disconnected'));
+  upstream.once('error', () => browser.close(1011, 'DSH peer unavailable'));
+}
+
