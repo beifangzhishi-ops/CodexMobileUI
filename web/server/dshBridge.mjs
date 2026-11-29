@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, lstat, realpath } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 import { WebSocket } from 'ws';
+import { readDshRules, writeDshRules, settingMutationAllowed } from './dshSettings.mjs';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const ident = value => typeof value === 'string' && ID.test(value);
@@ -14,9 +15,9 @@ const data = (value, max) => typeof value === 'string' && value.length > 0 && va
 const imgTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const request = value => ({ request: value });
 const session = sessionId => request({ sessionId });
-const known = new Set(['list', 'models', 'permissions', 'account', 'settings', 'plugins', 'create',
+const known = new Set(['list', 'models', 'permissions', 'settings', 'setting', 'rulesRead', 'rulesWrite', 'plugins', 'create',
   'follow', 'unfollow', 'page', 'prompt', 'upload', 'rename', 'archive', 'cancel',
-  'model', 'permission', 'compact', 'fork', 'queue', 'goal', 'search', 'approval', 'skills', 'attachment']);
+  'model', 'permission', 'plan', 'compact', 'fork', 'queue', 'goal', 'search', 'approval', 'skills', 'attachment']);
 
 /** Explicit MobileUI operations, not a native RPC proxy. */
 export function validDshRequest(message) {
@@ -24,12 +25,15 @@ export function validDshRequest(message) {
       !exact(message, ['id','method','params']) || !obj(message.params)) return false;
   const p = message.params;
   switch (message.method) {
-    case 'list': case 'models': case 'permissions': case 'account': case 'settings': case 'plugins':
+    case 'list': case 'models': case 'permissions': case 'settings': case 'rulesRead': case 'plugins':
       return exact(p, []);
+    case 'setting': return exact(p,['ns','path','value','revision']) && bounded(p.ns,128) && Array.isArray(p.path) && p.path.length<=8 && p.path.every(k=>bounded(k,128)) && Number.isSafeInteger(p.revision) && (typeof p.value==='string'&&p.value.length<=4096||typeof p.value==='boolean'||typeof p.value==='number'&&Number.isFinite(p.value));
+    case 'rulesWrite': return exact(p,['text','revision']) && typeof p.text==='string' && Buffer.byteLength(p.text)<=131072 && !p.text.includes('\0') && typeof p.revision==='string' && /^(missing|sha256:[a-f0-9]{64})$/.test(p.revision);
     case 'create':
       return exact(p, ['projectId']) && (p.projectId === null || ident(p.projectId));
     case 'follow': case 'unfollow': case 'cancel': case 'compact': case 'skills':
       return exact(p, ['sessionId']) && ident(p.sessionId);
+    case 'plan': return exact(p, ['sessionId','active']) && ident(p.sessionId) && typeof p.active === 'boolean';
     case 'page':
       return exact(p, ['sessionId','beforeSeq','throughSeq']) && ident(p.sessionId) &&
         integer(p.beforeSeq, 0, Number.MAX_SAFE_INTEGER) && integer(p.throughSeq, p.beforeSeq, Number.MAX_SAFE_INTEGER);
@@ -78,6 +82,7 @@ export class DshAgentConnection {
   #eventClient = null;
   #eventReady = null;
   #eventCancel = null;
+  #controlCancel = null;
   constructor(peer, { send, resolveProject, home }) {
     this.peer = peer; this.send = send; this.resolveProject = resolveProject; this.home = home;
   }
@@ -108,6 +113,9 @@ export class DshAgentConnection {
       }, error => { clearTimeout(timer); reject(error || Error('DSH_EVENTS_ENDED')); this.send({ type: 'disconnected' }); });
     });
     await this.#eventReady;
+    this.#controlCancel = this.peer.stream('session/control', {}, frame => {
+      if (frame?.type === 'baseline' || frame?.type === 'projection') this.send({ type: 'control', frame });
+    }, () => this.send({ type: 'disconnected' }));
   }
   #answer(eventId, outcome) {
     return this.peer.call('$events/result', { clientId: this.#eventClient, eventId, outcome });
@@ -124,8 +132,13 @@ export class DshAgentConnection {
       }
       case 'models': return peer.call('session/modelCatalog');
       case 'permissions': return peer.call('permissionPresets/catalog');
-      case 'account': return peer.call('account/getState');
       case 'settings': return peer.call('settings/describe');
+      case 'setting': {
+        if(!settingMutationAllowed(await peer.call('settings/describe'),p))throw Error('DSH_SETTING_REJECTED');
+        return peer.call('settings/mutate',{ns:p.ns,ops:[{op:'set',path:p.path,value:p.value}],expectedRevision:p.revision});
+      }
+      case 'rulesRead': return readDshRules(this.home);
+      case 'rulesWrite': return writeDshRules(this.home,p);
       case 'plugins': return peer.call('pluginInventory/list');
       case 'create': {
         let cwd;
@@ -190,9 +203,16 @@ export class DshAgentConnection {
       case 'permission': {
         const catalog = await peer.call('permissionPresets/catalog');
         if (!catalog?.options?.some(o => o.value === p.preset)) throw Error('DSH_PERMISSION_UNAVAILABLE');
-        return peer.call('commands/execute', { agentId: p.sessionId, line: '/permission ' + p.preset, submittedAttachments: [] });
+        const value = await peer.call('commands/execute', { agentId: p.sessionId, line: '/permission ' + p.preset, submittedAttachments: [] });
+        if (value?.result?.kind !== 'success') throw Error('DSH_PERMISSION_UNCONFIRMED');
+        return value;
       }
-      case 'compact': return peer.call('commands/execute', { agentId: p.sessionId, line: '/compact', submittedAttachments: [] }, { timeout: 120_000 });
+      case 'plan': case 'compact': {
+        const line = method === 'compact' ? '/compact' : p.active ? '/plan' : '/plan off';
+        const value = await peer.call('commands/execute', { agentId: p.sessionId, line, submittedAttachments: [] }, { timeout: 120_000 });
+        if (value?.result?.kind !== 'success') throw Error('DSH_COMMAND_UNCONFIRMED');
+        return value;
+      }
       case 'fork': return peer.call('session/fork', request({ ...p, allowMigration: false }));
       case 'queue': return peer.call('session/updateQueue', request({ sessionId: p.sessionId, itemId: p.itemId, action: { kind: p.action } }));
       case 'goal': {
@@ -218,7 +238,7 @@ export class DshAgentConnection {
   close() {
     for (const stop of this.#streams.values()) stop();
     this.#streams.clear(); this.#receipts.clear(); this.#pending.clear();
-    this.#eventCancel?.(); this.peer.close();
+    this.#controlCancel?.(); this.#eventCancel?.(); this.peer.close();
   }
 }
 

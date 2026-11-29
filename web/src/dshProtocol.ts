@@ -1,4 +1,4 @@
-import { obj, type NativeModel, type NativeGoal, type NativeQueueEntry } from './nativeProtocol';
+import { obj, type NativeModel, type NativeGoal, type NativeQueueEntry } from './nativeProtocol.ts';
 import type { Conversation, HostId, Message } from './types';
 import type { NativeProject } from './nativeProtocol';
 import type { ContextWindowUsage } from '../../shared/contextUsage';
@@ -47,7 +47,7 @@ export function dshConversations(raw: unknown, hostId: HostId, projects: readonl
     const r = obj(row), id = str(r.sessionId), values = obj(obj(r.projections).values);
     if (!isDshSession(id) || r.origin === 'subagent') return [];
     const running = r.running === true;
-    return [{ id, hostId, backend:'dsh' as const, project: memberships.get(id) ?? null, cwd:str(r.cwd)||str(values.workingDirectory)||null,
+    return [{ id, hostId, backend:'dsh' as const, project: memberships.get(id) ?? projects.find(p=>p.hostId===hostId&&pathKey(r.cwd||values.workingDirectory)===pathKey(p.roots[0]))?.id ?? null, cwd:str(r.cwd)||str(values.workingDirectory)||null,
       title:str(values.title)||'DSH 新对话', ...selection(values), updatedAt:n(r.updatedAt)??0,
       status:running?'running' as const:'idle' as const, archived:archived.has(id), running, messages:[] }];
   });
@@ -85,6 +85,7 @@ function renderBlocks(blocks: unknown[], key: string, turnId: string, time: numb
   const messages:Message[]=[];
   for(const [i,raw] of blocks.entries()){
     const b=obj(raw), content=str(b.text);
+    if(b.type==='image'&&str(obj(b.attachment).attachmentId)){messages.push({id:key+'-'+i,role:'assistant',content:'',turnId,timestampMs:time,complete,images:[{itemId:str(obj(b.attachment).attachmentId),imageIndex:0}]});continue;}
     if(!content||!['text','reasoning'].includes(str(b.type)))continue;
     messages.push({ id:key+'-'+i,role:'assistant',content,turnId,timestampMs:time,complete,
       ...(b.type==='reasoning'?{kind:'reasoning' as const,reasoningText:content}:{}) });
@@ -116,7 +117,7 @@ export function dshHistory(journal: DshJournal): { messages:Message[]; running:b
     if(type==='turn/start'){turn=n(d.turn)??turn;activeTurnId='dsh-turn-'+turn;runningSinceMs=time??null;continue;}
     if(type==='turn/end'){
       const reason=obj(d.reason), kind=str(reason.kind)||str(d.reason);
-      const status=['error','failed'].includes(kind)?'failed':['cancelled','interrupted'].includes(kind)?'interrupted':'completed';
+      const status=['error','failed'].includes(kind)?'failed':['cancelled','interrupted','aborted'].includes(kind)?'interrupted':'completed';
       for(const m of messages)if(m.turnId===turnId){m.turnStatus=status;m.complete=true;}
       // Retain the native inclusive end sequence for Fork, independent of display position.
       const last=[...messages].reverse().find(m=>m.turnId===turnId);
@@ -151,7 +152,7 @@ export function dshContext(values:Record<string,unknown>):ContextWindowUsage|nul
   return used!==undefined&&used>=0&&capacity!==undefined&&capacity>0?{usedTokens:used,windowTokens:capacity}:null;
 }
 export function dshQueue(values:Record<string,unknown>):NativeQueueEntry[]{
-  return array(obj(values.inbox)['next-turn']).flatMap(row=>{
+  return [...array(obj(values.inbox)['next-turn']),...array(obj(values.inbox)['next-step'])].flatMap(row=>{
     const r=obj(row), id=str(r.id)||str(r.itemId), content=array(r.content).map(obj).filter(b=>b.type==='text').map(b=>str(b.text)).join('\n');
     return id&&content?[{id,text:content}]:[];
   });

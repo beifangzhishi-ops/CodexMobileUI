@@ -7,7 +7,7 @@ import { obj } from './nativeProtocol';
 
 export function useLiveAgents(){
   const codex=useLiveCodex();
-  const [enabled,setEnabled]=useState(false);
+  const [enabled,setEnabled]=useState(()=>{try{return localStorage.getItem('mobileui:dsh-enabled')==='1';}catch{return false;}});
   const dsh=useDshAgent(codex.hosts,codex.projects,enabled);
   const native=useCallback((host:HostId,method:string,id:string,extra:Record<string,unknown>={})=>dsh.request(host,method,{sessionId:id,...extra}),[dsh.request]);
   const request=useCallback((host:HostId,method:string,params:Record<string,unknown>={},timeout?:number)=>{
@@ -17,10 +17,19 @@ export function useLiveAgents(){
       }
       return codex.request(host,method,params,timeout);
     },[native,codex.request]);
+  const readImage=useCallback((...args:Parameters<typeof codex.readImage>)=>isDshSession(args[1])?dsh.readImage(args[0],args[1],args[2]):codex.readImage(...args),[dsh.readImage,codex.readImage]);
   const approval=codex.approval??(dsh.approval?{...dsh.approval,id:0}:null);
-  return {...codex,dsh,enableDsh:()=>setEnabled(true),
+  return {...codex,dsh,enableDsh:()=>{setEnabled(true);try{localStorage.setItem('mobileui:dsh-enabled','1');}catch{}},
     conversations:[...codex.conversations,...dsh.conversations],
     approval,
+    contextUsages:{...codex.contextUsages,...dsh.contextUsages},queues:{...codex.queues,...dsh.queues},goals:{...codex.goals,...dsh.goals},threadPermissions:{...codex.threadPermissions,...dsh.threadPermissions},compactions:{...codex.compactions,...dsh.compactions},
+    compactThread:(host:HostId,id:string)=>isDshSession(id)?dsh.compactThread(host,id):codex.compactThread(host,id),
+    recheckCompaction:async(host:HostId,id:string)=>{if(isDshSession(id)){await dsh.select(host,id);return;}return codex.recheckCompaction(host,id);},
+    readImage,
+    setGoal:async(host:HostId,id:string,objective:string)=>{if(!isDshSession(id))return codex.setGoal(host,id,objective);await native(host,'goal',id,{action:'set',objective});},
+    clearGoal:async(host:HostId,id:string)=>{if(!isDshSession(id))return codex.clearGoal(host,id);await native(host,'goal',id,{action:'clear'});},
+    continueGoal:async(host:HostId,id:string)=>{if(!isDshSession(id))return codex.continueGoal(host,id);await native(host,'goal',id,{action:'resume'});},
+    deleteQueued:async(host:HostId,id:string,itemId:string)=>{if(!isDshSession(id))return codex.deleteQueued(host,id,itemId);await native(host,'queue',id,{action:'remove',itemId});},
     select:(host:HostId,id:string,hit?:Parameters<typeof codex.select>[2])=>isDshSession(id)?dsh.select(host,id):codex.select(host,id,hit),
     readThread:(host:HostId,id:string)=>isDshSession(id)?dsh.select(host,id):codex.readThread(host,id),
     refresh:async(host:HostId)=>{await codex.refresh(host);if(dsh.status[host]==='online')await dsh.refresh(host);},

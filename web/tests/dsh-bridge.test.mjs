@@ -5,6 +5,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { prepareDshRuntime } from '../server/dshHost.mjs';
 import { DshAgentConnection, validDshRequest } from '../server/dshBridge.mjs';
+import { readDshRules, writeDshRules, settingMutationAllowed } from '../server/dshSettings.mjs';
 
 test('immutable DSH runtime reuses the exact fingerprint and rejects corrupted copies', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mobileui-dsh-'));
@@ -44,5 +45,31 @@ test('DSH adapter uses explicit original API envelopes and refuses receipts not 
   assert.deepEqual(calls.at(-1), ['workspace/archiveSession',{ request:{ sessionId:'session-1' } }]);
   await assert.rejects(adapter.dispatch('prompt', { sessionId:'session-1', requestId:'req-1', mode:'queue',
     content:[{type:'file',receiptId:'unknown'}] }), /DSH_FILE_RECEIPT_INVALID/);
+});
+
+test('DSH global rules use a fixed file and reject a stale revision', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'mobileui-dsh-rules-'));
+  try {
+    const initial = await readDshRules(home);
+    assert.equal(initial.revision, 'missing');
+    const saved = await writeDshRules(home, { text: '# Test rules', revision: initial.revision });
+    assert.equal(saved.text, '# Test rules');
+    assert.equal(saved.path, join(home, 'AGENTS.md'));
+    await assert.rejects(writeDshRules(home, { text: 'stale', revision: initial.revision }), /DSH_RULES_CONFLICT/);
+    assert.equal((await readDshRules(home)).text, '# Test rules');
+  } finally { await rm(home,{recursive:true,force:true}); }
+});
+
+test('native Settings editing only allows known non-secret scalar slots and matching revisions', () => {
+  const description = {writable:true,namespaces:[{ns:'test',revision:3,value:{visible:true, nested:{limit:5},secret:'redacted'},secrets:[{path:['secret'],set:true}]}]};
+  const p = {ns:'test',path:['visible'],revision:3,value:false};
+  assert.equal(settingMutationAllowed(description,p),true);
+  assert.equal(settingMutationAllowed(description,{...p,path:['secret'],value:'new'}),false);
+  assert.equal(settingMutationAllowed(description,{...p,revision:2}),false);
+  assert.equal(settingMutationAllowed(description,{...p,path:['constructor','prototype'],value:1}),false);
+  assert.equal(settingMutationAllowed(description,{...p,path:['nested'],value:1}),false);
+  assert.equal(settingMutationAllowed(description,{...p,value:'false'}),false);
+  assert.equal(validDshRequest({id:1,method:'account/startSignIn',params:{}}),false);
+  assert.equal(validDshRequest({id:1,method:'rulesWrite',params:{text:'test',revision:'missing',path:'C:\\Windows'}}),false);
 });
 

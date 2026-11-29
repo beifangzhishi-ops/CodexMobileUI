@@ -11,6 +11,8 @@ const root = await mkdtemp(join(dir, 'run-'));
 const host = new DshHost({ root });
 host.home = join(root, 'DshHome');
 host.store = resolve('.tmp', 'dsh-probe-runtime');
+// For protocol-only retests use the installed carrier; the snapshot path is tested separately.
+if (process.argv.includes('--protocol-only')) host.prepare = async source => ({ directory: source });
 let connection;
 try {
   const peer = await host.connect();
@@ -32,6 +34,23 @@ try {
   assert.equal(renamed.title, 'Offline MobileUI probe');
   const permission = await connection.dispatch('permission', { sessionId, preset:'read-only' });
   console.log('Permission result:', JSON.stringify(permission));
+  console.log('Native projection keys:', Object.keys(snap.projections.values));
+  console.log('Control baseline:', JSON.stringify(await peer.first('session/control')).slice(0,2000));
+  const settings = await connection.dispatch('settings',{});
+  console.log('Settings namespace names:', settings.namespaces.map(x=>x.ns).join(','));
+  const simple = settings.namespaces.find(n=>n.ns==='ui-theme');
+  assert.ok(simple);
+  const scalar=Object.entries(simple.value).find(([k,v])=>['string','number','boolean'].includes(typeof v)&&!simple.secrets.some(s=>s.path[0]===k));
+  assert.ok(scalar);
+  const updated=await connection.dispatch('setting',{ns:simple.ns,path:[scalar[0]],value:scalar[1],revision:simple.revision});
+  assert.equal(updated.ns,simple.ns);
+  const rules=await connection.dispatch('rulesRead',{});
+  const saved=await connection.dispatch('rulesWrite',{text:'# Offline probe',revision:rules.revision});
+  assert.equal(saved.text,'# Offline probe');
+  console.log('Native Settings mutation and independent global rules verified');
+  const command = await connection.dispatch('plan',{sessionId,active:true});
+  console.log('Plan command:', JSON.stringify(command));
+  await connection.dispatch('plan',{sessionId,active:false});
   const skills = await connection.dispatch('skills', { sessionId });
   console.log('Skills response:', Array.isArray(skills) ? 'array' : Object.keys(skills ?? {}).join(','));
   const uploaded = await connection.dispatch('upload', { sessionId, name:'probe.txt', data:Buffer.from('probe').toString('base64') });

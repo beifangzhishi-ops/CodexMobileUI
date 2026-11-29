@@ -4,6 +4,7 @@ import type { HostId } from './types';
 import type { NativeProject } from './nativeProtocol';
 import type { PathHosts } from './pathHosts';
 import { MOBILE_VIEWER, type ViewerDevice } from './viewerDevice';
+import { DshSettingsEditor } from './DshSettingsEditor';
 
 type Kind = 'globalRules' | 'projectRules' | 'config';
 type Snapshot = {
@@ -15,6 +16,10 @@ type Snapshot = {
   exists: boolean;
 };
 type Props = {
+  initialBackend?: 'codex'|'dsh';
+  dshStatus: Record<HostId,string>;
+  dshRequest: (host:HostId,method:string,params?:Record<string,unknown>)=>Promise<unknown>;
+  enableDsh:()=>void;
   browserNotifications: { available: boolean; enabled: boolean; error: string; toggle: (enabled: boolean) => Promise<void> };
   pathHosts: PathHosts;
   onSavePathHosts: (hosts: PathHosts) => Promise<void>;
@@ -44,7 +49,7 @@ function snapshot(value: unknown): Snapshot {
   return data as Snapshot;
 }
 export function SettingsView({ hosts, initialHost, initialProjectId, projects, theme, onTheme,
-  followUpMode, onFollowUpMode, request, onClose,
+  followUpMode, onFollowUpMode, request, onClose, initialBackend, dshStatus, dshRequest, enableDsh,
   pathHosts, onSavePathHosts, viewerHost, nativeViewer, onViewerHost, browserNotifications }: Props) {
   const [network, setNetwork] = useState<PathHosts>(() => structuredClone(pathHosts));
   const nativeNotifications = (window as Window & {
@@ -70,8 +75,13 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
     catch { setNetworkError('网络位置保存失败，请检查 IP 和共享名称'); }
     finally { setNetworkBusy(false); }
   };
+  const [backend,setBackend]=useState<'codex'|'dsh'>(initialBackend??'codex');
+  const [dshDirty,setDshDirty]=useState(false);
   const [host, setHost] = useState<HostId>(initialHost);
   const [kind, setKind] = useState<Kind>(initialProjectId ? 'projectRules' : 'globalRules');
+  const dshNative=backend==='dsh'&&kind==='config';
+  const dshRules=backend==='dsh'&&kind==='globalRules';
+  const dshOnline=dshStatus[host]==='online';
   const [projectId, setProjectId] = useState(initialProjectId ?? '');
   const [source, setSource] = useState<Snapshot | null>(null);
   const [draft, setDraft] = useState('');
@@ -83,7 +93,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
     ? { kind, projectId, rootIndex: 0 } : { kind }, [kind, projectId]);
   const fileAllowed = kind !== 'projectRules' || !!projectId &&
     projects.some((project) => project.hostId === host && project.id === projectId);
-  const askDiscard = () => (!dirty && !networkDirty) ||
+  const askDiscard = () => (!dirty && !networkDirty && !dshDirty) ||
     window.confirm('\u6709\u672a\u4fdd\u5b58\u7684\u8bbe\u7f6e\uff0c\u786e\u5b9a\u653e\u5f03\uff1f');
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
@@ -99,19 +109,19 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
       window.removeEventListener('keydown', escape);
       window.removeEventListener('codexmobileui:back', back);
     };
-  }, [dirty, networkDirty, onClose]);
+  }, [dirty, networkDirty, dshDirty, onClose]);
   const changeTarget = (nextHost: HostId, nextKind: Kind, nextProjectId: string) => {
     if (!askDiscard()) return;
-    setHost(nextHost); setKind(nextKind); setProjectId(nextProjectId);
+    setDshDirty(false);setHost(nextHost); setKind(nextKind); setProjectId(nextProjectId);
     setSource(null); setDraft(''); setError('');
   };
 
   const refresh = async (discard: boolean) => {
-    if (!fileAllowed || loading || busy) return;
+    if (dshNative || (dshRules&&!dshOnline) || !fileAllowed || loading || busy) return;
     if (dirty && !discard && !askDiscard()) return;
     setLoading(true); setError('');
     try {
-      const value = snapshot(await request(host, 'web/hostFile', {
+      const value = snapshot(dshRules?await dshRequest(host,'rulesRead'):await request(host, 'web/hostFile', {
         method: 'workspace/hostFileRead', params: selection,
       }));
       setSource(value); setDraft(value.text);
@@ -121,24 +131,24 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
   };
   useEffect(() => {
     let active = true;
-    if (!fileAllowed) return;
+    if (!fileAllowed || dshNative || (dshRules&&!dshOnline)) {setLoading(false);return;}
     setLoading(true); setError('');
-    void request(host, 'web/hostFile', {
+    void (dshRules?dshRequest(host,'rulesRead'):request(host, 'web/hostFile', {
       method: 'workspace/hostFileRead', params: selection,
-    }).then((value) => {
+    })).then((value) => {
       if (!active) return;
       const next = snapshot(value); setSource(next); setDraft(next.text);
     }).catch(() => { if (active) setError('无法读取电脑文件'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [request, host, kind, projectId, fileAllowed]);
+  }, [request, dshRequest, host, kind, projectId, fileAllowed, dshRules, dshNative, dshOnline]);
 
   const save = async () => {
     if (!source || !dirty || loading || busy) return;
     setBusy(true); setError('');
     const text = draft;
     try {
-      const next = snapshot(await request(host, 'web/hostFile', {
+      const next = snapshot(dshRules?await dshRequest(host,'rulesWrite',{text,revision:source.revision}):await request(host, 'web/hostFile', {
         method: 'workspace/hostFileWrite', params: {
           ...selection, text, revision: source.revision, filename: source.filename,
         },
@@ -218,10 +228,11 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
         onChange={(event) => changeTarget(event.target.value as HostId, kind, '')}>
         {hosts.map((id) => <option key={id} value={id}>{id}</option>)}
       </select></label>
+      <label>Agent<select value={backend} disabled={busy||loading} onChange={e=>{if(!askDiscard())return;const value=e.target.value as 'codex'|'dsh';if(value==='dsh')enableDsh();setBackend(value);setDshDirty(false);setSource(null);setDraft('');setError('');}}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
       <label>文件<select value={kind} disabled={loading || busy}
         onChange={(event) => changeTarget(host, event.target.value as Kind, projectId)}>
         <option value="globalRules">全局 AGENTS.md</option>
-        <option value="config">config.toml</option>
+        <option value="config">{backend==='dsh'?'DSH Settings':'config.toml'}</option>
         <option value="projectRules">项目 AGENTS.md</option>
       </select></label>
       {kind === 'projectRules' && <label>项目<select value={projectId} disabled={loading || busy}
@@ -230,6 +241,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
         {projects.filter((project) => project.hostId === host).map((project) =>
           <option key={project.id} value={project.id}>{project.name}</option>)}
       </select></label>}
+      {dshNative?<DshSettingsEditor key={host} host={host} online={dshOnline} request={dshRequest} onDirty={setDshDirty}/>:<>
       <div className="shared-settings-path" title={source?.path ?? ''}>
         {source ? source.path + (source.exists ? '' : '（尚未创建）') : '等待读取电脑文件'}
       </div>
@@ -244,7 +256,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
         <button disabled={!source || !dirty || loading || busy} onClick={() => { void save(); }}>
           <Save size={16}/>保存
         </button>
-      </footer>
+      </footer></>}
     </section>
   </div>;
 }

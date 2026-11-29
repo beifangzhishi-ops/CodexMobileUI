@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { validHostId } from './types';
 import type { Conversation, HostId } from './types';
-import type { NativeProject } from './nativeProtocol';
+import { obj, type NativeProject } from './nativeProtocol';
 import { fetchSidebarPins, setSidebarPin, parseSidebarPins, type SidebarPin,
   type SidebarPinsSnapshot } from './sidebarPins';
 import { fetchThreadCompletions, parseThreadCompletions, setThreadCompletion,
@@ -356,6 +356,8 @@ export default function DesktopApp() {
   const currentHost = active?.hostId ?? newHost;
   const currentBackend = active ? (active.backend ?? 'codex') : newBackend;
   const dshActive = currentBackend === 'dsh';
+  const displayPlan = dshActive && active ? obj(live.dsh.projections[conversationKey(active.hostId,active.id)]?.plan).active === true : plan;
+  function togglePlan(){if(dshActive&&active){void live.dsh.request(active.hostId,'plan',{sessionId:active.id,active:!displayPlan}).catch(()=>setNotice('DSH plan change not confirmed'));}else setPlan(v=>!v);}
   const currentStatus = dshActive ? live.dsh.status[currentHost] ?? 'connecting' : live.status[currentHost];
   const modelPreferenceKey = currentBackend + ':' + currentHost;
   const currentQuota = dshActive ? null : live.rateQuota[currentHost] ?? null;
@@ -416,7 +418,7 @@ export default function DesktopApp() {
   const mentionScope = currentHost + ':' + (currentProject ?? '');
   const mentionSelectionKey = mentionScope + ':' + draftKey;
   const mentionItems = mentionByScope[mentionScope] ?? cachedMentions(mentionScope);
-  const activeMention = mentionOpen ? mentionQuery(draft, mentionCaret) : null;
+  const activeMention = !dshActive && mentionOpen ? mentionQuery(draft, mentionCaret) : null;
   const mentionOptions = activeMention
     ? filteredMentions(mentionItems, activeMention.query) : [];
   const mentionGroups = (['plugin', 'app', 'skill'] as const).map((kind) => ({
@@ -426,7 +428,7 @@ export default function DesktopApp() {
   })).filter(({ options }) => options.length > 0);
   useEffect(() => { setMentionOpen(false); setMentionIndex(0); }, [mentionScope, draftKey]);
   useEffect(() => {
-    if (!mentionOpen) return;
+    if (dshActive || !mentionOpen) return;
     let alive = true;
     const cwd = projects.find((p) => p.hostId === currentHost && p.id === currentProject)?.roots[0];
     setMentionByScope((old) => ({ ...old, [mentionScope]: cachedMentions(mentionScope) }));
@@ -437,7 +439,7 @@ export default function DesktopApp() {
         if (alive) setMentionByScope((old) => ({ ...old, [mentionScope]: items }));
       }).finally(() => { if (alive) setMentionRefreshing(false); });
     return () => { alive = false; };
-  }, [mentionOpen, mentionScope, draftKey]);
+  }, [dshActive, mentionOpen, mentionScope, draftKey]);
   useEffect(() => {
     if (!mentionOpen) return;
     const dismiss = (event: PointerEvent) => {
@@ -453,7 +455,7 @@ export default function DesktopApp() {
     draftRevisions.current[draftKey] = (draftRevisions.current[draftKey] ?? 0) + 1;
     setDrafts((items) => ({ ...items, [draftKey]: value }));
     setMentionCaret(caret);
-    setMentionOpen(!!mentionQuery(value, caret));
+    setMentionOpen(!dshActive && !!mentionQuery(value, caret));
     setMentionIndex(0);
   }
   function chooseMention(item: Mention) {
@@ -519,7 +521,7 @@ export default function DesktopApp() {
     });
   }
   useEffect(() => {
-    if (currentStatus !== 'online') return;
+    if (dshActive || currentStatus !== 'online') return;
     let liveEffect = true;
     void Promise.allSettled([
       live.request(currentHost, 'app/list', { limit: 100, forceRefetch: true }),
@@ -532,7 +534,7 @@ export default function DesktopApp() {
       setToolLogos((old) => ({ ...old, [currentHost]: list }));
     });
     return () => { liveEffect = false; };
-  }, [currentHost, live.status[currentHost]]);
+  }, [dshActive, currentHost, live.status[currentHost]]);
   const permissionKey = active ? conversationKey(active.hostId, active.id) : null;
   const nextPermission = permissionKey ? nextPermissions[permissionKey] : undefined;
   const currentPermission = permissionKey ? live.threadPermissions[permissionKey] : permission;
@@ -549,12 +551,12 @@ export default function DesktopApp() {
   } | null>(null);
   const [preparingProgress, setPreparingProgress] = useState<number | null>(null);
   const [preparingFailed, setPreparingFailed] = useState(false);
-  const attachmentsDisabled = dshActive || Boolean(active && followUpMode === 'queue');
+  const attachmentsDisabled = !dshActive && Boolean(active && followUpMode === 'queue');
   const hasDraftAttachments = pastedImages.length + pastedDocuments.length > 0;
   const readyAttachments = prepared?.host === currentHost && prepared.images === pastedImages &&
     prepared.documents === pastedDocuments ? prepared.result : undefined;
   useEffect(() => {
-    if (!connected || attachmentsDisabled || !hasDraftAttachments || readyAttachments) return;
+    if (dshActive || !connected || attachmentsDisabled || !hasDraftAttachments || readyAttachments) return;
     const controller = new AbortController();
     setPreparingProgress(0);
     setPreparingFailed(false);
@@ -572,7 +574,7 @@ export default function DesktopApp() {
         if (!controller.signal.aborted) setPreparingFailed(true);
       });
     return () => controller.abort();
-  }, [connected, currentHost, attachmentsDisabled, hasDraftAttachments, pastedImages, pastedDocuments,
+  }, [dshActive, connected, currentHost, attachmentsDisabled, hasDraftAttachments, pastedImages, pastedDocuments,
     pathHosts, prepareAttachments, readyAttachments, retryUpload]);
   const canSend = Boolean(draft.trim() || pastedImages.length || pastedDocuments.length);
   const stopMode = isRunning && !canSend;
@@ -1202,9 +1204,9 @@ export default function DesktopApp() {
     if (stopMode) { stopTurn(); return; }
     if (currentStatus !== 'online') { setNotice('电脑尚未连接，消息仍保留在输入框'); return; }
     const value = draft.trim();
-    const nativeMentions = selectedNativeMentions(value, chosenMentions[mentionSelectionKey] ?? []);
+    const nativeMentions = dshActive ? [] : selectedNativeMentions(value, chosenMentions[mentionSelectionKey] ?? []);
     if (!value && !hasDraftAttachments) return;
-    if (hasDraftAttachments && !readyAttachments) return;
+    if (hasDraftAttachments && !dshActive && !readyAttachments) return;
     if (hasDraftAttachments && attachmentsDisabled) {
       setNotice('排队模式只支持文本，请切换到引导以发送附件'); return;
     }
@@ -1224,13 +1226,13 @@ export default function DesktopApp() {
       id: localId, hostId: sendingHost, key: sendingKey, text: value,
       submittedText: value, imageCount: pastedImages.length, fileCount: pastedDocuments.length,
     }, active?.messages ?? []));
-    setUploadProgress(hasAttachments ? 100 : null);
+    setUploadProgress(hasAttachments ? (dshActive ? 0 : 100) : null);
     void live.send(sendingHost, active?.id ?? null, currentProject, value, {
       backend: currentBackend,
       pathHosts,
       model: selectedModel?.id, effort: effectiveEffort || undefined,
       mentions: nativeMentions,
-      permissionMode: permission, nextPermission, plan, goal: active ? undefined : goal, followUpMode,
+      permissionMode: permission, nextPermission, plan:displayPlan, goal: active ? undefined : goal, followUpMode,
       onPermissionApplied: () => {
         if (!permissionKey) return;
         setNextPermissions((old) => {
@@ -1670,7 +1672,7 @@ export default function DesktopApp() {
     });
   }
   function openSideChat() {
-    if (!active || active.attachedToThreadId) return;
+    if (!active || dshActive || active.attachedToThreadId) return;
     const key = conversationKey(active.hostId, active.id);
     if (sidePanelFor === key) { setSidePanelFor(null); return; }
     const selection = window.getSelection();
@@ -2058,7 +2060,7 @@ export default function DesktopApp() {
               </div>
             </div>}
             <div className="composer-box">
-              {mentionOpen && activeMention && <div className="mention-popover" role="listbox"
+              {!dshActive && mentionOpen && activeMention && <div className="mention-popover" role="listbox"
                 aria-label="Skills、Apps 和 Plugins">
                 {mentionGroups.map((group) => <div className="mention-group" role="group"
                   aria-label={group.label} key={group.kind}>
@@ -2078,8 +2080,8 @@ export default function DesktopApp() {
                   {mentionRefreshing && !mentionItems.length ? '正在读取可用引用…' :
                     mentionItems.length ? '无匹配结果' : '暂无可用引用'}</div>}
               </div>}
-              {(plan || pastedImages.length > 0 || pastedDocuments.length > 0) && <div className="attachment-list">
-                {plan && <button className="attachment-chip" onClick={() => setPlan(false)}><ListTodo size={14}/>计划模式 <X size={13}/></button>}
+              {(displayPlan || pastedImages.length > 0 || pastedDocuments.length > 0) && <div className="attachment-list">
+                {displayPlan && <button className="attachment-chip" onClick={togglePlan}><ListTodo size={14}/>计划模式 <X size={13}/></button>}
                 {pastedImages.map((entry) => <div key={entry.id} className="pasted-image">
                   <button type="button" onClick={() => openPastedImageViewer(entry)} title="查看待发送图片">
                     <img src={entry.url} alt="待发送图片"/>
@@ -2100,9 +2102,9 @@ export default function DesktopApp() {
                 onClick={(e) => {
                   const caret = e.currentTarget.selectionStart;
                   setMentionCaret(caret);
-                  setMentionOpen(!!mentionQuery(draft, caret));
+                  setMentionOpen(!dshActive && !!mentionQuery(draft, caret));
                 }} onKeyDown={handleEnter}/>
-              {hasDraftAttachments && !readyAttachments && <div className="image-upload-progress" role="status">
+              {hasDraftAttachments && !dshActive && !readyAttachments && <div className="image-upload-progress" role="status">
                 {!connected ? '等待连接目标电脑' : preparingFailed ? '附件上传失败' :
                   '正在上传附件 · ' + (preparingProgress ?? 0) + '%'}
                 {connected && preparingFailed && <button type="button" className="cancel-upload"
@@ -2129,7 +2131,7 @@ export default function DesktopApp() {
                 <div className="composer-actions-right">
                   {!active && <button type="button" className="composer-host-selector" onClick={() => { if(newBackend==='codex'){live.enableDsh();setNewBackend('dsh');setPlan(false);setGoal('');clearImages();setPermission('default');}else setNewBackend('codex'); setPopup(null); }} title="Agent">{dshActive?'DSH':'Codex'}</button>}
                   <button data-popup-trigger className="composer-host-selector" onClick={() => setPopup(popup === 'project' ? null : 'project')} title="选择电脑或项目"><Monitor size={14}/>{currentHost}<ChevronDown size={13}/></button>
-                  {active && !dshActive && <button type="button"
+                  {active && <button type="button"
                     data-popup-trigger="context" className="context-usage-button"
                     aria-label={contextPercent === null ? '上下文窗口，查看详情' : '上下文窗口占用 ' + contextPercent + '%，查看详情'}
                     aria-expanded={popup === 'context'}
@@ -2173,7 +2175,7 @@ export default function DesktopApp() {
                     {!active.messages.length && <small>暂无可压缩的历史记录</small>}
                   </div>}
                   <button className={'send-button' + (stopMode ? ' stop-mode' : '')}
-                    disabled={composerBusy || (stopMode ? !active?.activeTurnId : !canSend || (hasDraftAttachments && (attachmentsDisabled || !readyAttachments))) || currentStatus !== 'online'}
+                    disabled={composerBusy || (stopMode ? !active?.activeTurnId : !canSend || (hasDraftAttachments && (attachmentsDisabled || (!dshActive && !readyAttachments)))) || currentStatus !== 'online'}
                     aria-label={composerBusy ? '等待服务器确认' : stopMode ? '停止当前轮次' : '发送消息'}
                     title={stopMode ? '停止当前轮次' : '发送到 ' + currentHost} onClick={send}>
                     {composerBusy ? <span className="send-spinner"/> : stopMode ? <Square size={16} fill="currentColor"/> : <ArrowUp size={21}/>}
@@ -2183,8 +2185,8 @@ export default function DesktopApp() {
               {popup === 'add' && <div ref={addMenuRef} className="popover composer-popover add-popover"><span className="popover-heading">{attachmentsDisabled ? "排队模式只支持文本" : "添加到消息"}</span>
                 <button disabled={attachmentsDisabled} onClick={() => { fileRef.current?.click(); setPopup(null); }}><Image size={18}/>照片</button>
                 <button disabled={attachmentsDisabled} onClick={() => { documentRef.current?.click(); setPopup(null); }}><FileText size={18}/>上传文件</button>
-                {!dshActive && <button onClick={() => { setPlan(!plan); setPopup(null); }}><ListTodo size={18}/>{plan ? '退出计划模式' : '计划模式'}</button>}
-                {!dshActive && <button onClick={() => { setGoalDraft(displayedGoal); setGoalEditor(true); setPopup(null); }}><Target size={18}/>目标</button>}
+                {<button onClick={() => { togglePlan(); setPopup(null); }}><ListTodo size={18}/>{displayPlan ? '退出计划模式' : '计划模式'}</button>}
+                {<button onClick={() => { setGoalDraft(displayedGoal); setGoalEditor(true); setPopup(null); }}><Target size={18}/>目标</button>}
               </div>}
               {popup === 'permission' && <div className="popover composer-popover permission-popover"><span className="popover-heading">{nextPermission && followUpMode === "queue"
                 ? "服务器排队消息沿用当前权限" : "审批权限"}</span>
@@ -2226,6 +2228,10 @@ export default function DesktopApp() {
       onClose={() => setSidePanelFor(null)}/>}
 
     {settingsOpen && <SettingsView key={settingsProject ? settingsProject.hostId + ':' + settingsProject.id : 'general'}
+      initialBackend={currentBackend}
+      dshStatus={live.dsh.status}
+      dshRequest={live.dsh.request}
+      enableDsh={live.enableDsh}
       browserNotifications={browserNotifications}
       pathHosts={pathHosts}
       onSavePathHosts={async (next) => {
