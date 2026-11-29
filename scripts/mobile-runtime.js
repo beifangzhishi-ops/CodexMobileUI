@@ -111,18 +111,104 @@ export function runtimeStatus(selected, activeExecutable, root) {
   };
 }
 
+const fingerprintDirectory = /^[a-f0-9]{64}$/;
+const runtimeFile = /^(codex.*\.exe|.*\.dll)$/i;
+const sourceMarker = '来源.json';
+
+// Called only under the App Server launcher mutex after a healthy fresh start.
+// Process paths must be a complete snapshot of the Codex executable processes.
+export function cleanupRuntimes(root, activeExecutable, runningExecutables) {
+  const resolvedRoot = path.resolve(root);
+  const result = { removed: 0, retained: 0, failed: 0 };
+  const directoryOf = (executable) => {
+    const relative = path.relative(resolvedRoot, path.resolve(executable));
+    const parts = relative.split(path.sep);
+    const name = process.platform === 'win32' ? parts[0].toLowerCase() : parts[0];
+    return parts.length === 2 && fingerprintDirectory.test(name) ? name : null;
+  };
+  if (typeof activeExecutable !== 'string' || !path.isAbsolute(activeExecutable) ||
+      path.basename(activeExecutable).toLowerCase() !== 'codex.exe' ||
+      !directoryOf(activeExecutable) || !Array.isArray(runningExecutables) ||
+      runningExecutables.some((p) => typeof p !== 'string' || !path.isAbsolute(p))) {
+    throw new Error('Cannot establish active runtime and process paths');
+  }
+  // Refuse reparse points at the private runtime boundary.
+  for (const directory of [path.dirname(resolvedRoot), resolvedRoot]) {
+    const stat = fs.lstatSync(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new Error('Runtime root is not a regular directory');
+    }
+  }
+  const active = directoryOf(activeExecutable);
+  if (!runningExecutables.some((p) => directoryOf(p) === active &&
+      path.basename(p).toLowerCase() === 'codex.exe')) {
+    throw new Error('Active executable is missing from the process snapshot');
+  }
+  const protectedDirectories = new Set([active, ...runningExecutables.map(directoryOf)]);
+  // A missing or linked current copy is not a valid cleanup anchor.
+  const activeStat = fs.lstatSync(path.join(resolvedRoot, active));
+  const activeExeStat = fs.lstatSync(activeExecutable);
+  if (!activeStat.isDirectory() || activeStat.isSymbolicLink() ||
+      !activeExeStat.isFile() || activeExeStat.isSymbolicLink()) {
+    throw new Error('Active runtime is not a regular copy');
+  }
+  for (const name of fs.readdirSync(resolvedRoot)) {
+    if (!fingerprintDirectory.test(name) || protectedDirectories.has(name)) continue;
+    const directory = path.join(resolvedRoot, name);
+    try {
+      const stat = fs.lstatSync(directory);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) {
+        result.retained += 1;
+        continue;
+      }
+      const names = fs.readdirSync(directory);
+      // Only remove copies created by prepareRuntime, never unknown files or links.
+      if (!names.includes(sourceMarker) || names.some((file) => {
+        if (file !== sourceMarker && !runtimeFile.test(file)) return true;
+        const item = fs.lstatSync(path.join(directory, file));
+        return !item.isFile() || item.isSymbolicLink();
+      })) {
+        result.retained += 1;
+        continue;
+      }
+      const marker = JSON.parse(fs.readFileSync(path.join(directory, sourceMarker), 'utf8'));
+      if (marker.指纹 !== name || typeof marker.来源 !== 'string' || !marker.来源) {
+        result.retained += 1;
+        continue;
+      }
+      // Keep the ownership marker until the binaries are removed so a transient
+      // sharing violation can be retried on the next successful start.
+      for (const file of names) {
+        if (file !== sourceMarker) fs.unlinkSync(path.join(directory, file));
+      }
+      fs.unlinkSync(path.join(directory, sourceMarker));
+      fs.rmdirSync(directory);
+      result.removed += 1;
+    } catch {
+      result.failed += 1;
+    }
+  }
+  return result;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const request = JSON.parse(fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, ''));
-    const result = selectRuntime(request.candidates);
-    if (process.argv[2] === 'prepare') {
-      result.prepared = prepareRuntime(result.selected, request.runtimeRoot);
-    } else if (process.argv[2] === 'inspect') {
-      Object.assign(result, runtimeStatus(result.selected, request.activeExecutable, request.runtimeRoot));
+    if (process.argv[2] === 'cleanup') {
+      process.stdout.write(JSON.stringify(cleanupRuntimes(
+        request.runtimeRoot, request.activeExecutable, request.runningExecutables,
+      )));
     } else {
-      throw new Error('运行时检查命令无效');
+      const result = selectRuntime(request.candidates);
+      if (process.argv[2] === 'prepare') {
+        result.prepared = prepareRuntime(result.selected, request.runtimeRoot);
+      } else if (process.argv[2] === 'inspect') {
+        Object.assign(result, runtimeStatus(result.selected, request.activeExecutable, request.runtimeRoot));
+      } else {
+        throw new Error('运行时检查命令无效');
+      }
+      process.stdout.write(JSON.stringify(result));
     }
-    process.stdout.write(JSON.stringify(result));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

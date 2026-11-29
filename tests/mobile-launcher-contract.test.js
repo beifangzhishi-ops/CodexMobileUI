@@ -29,6 +29,18 @@ test("MobileUI selects only complete Codex Desktop runtime packages and copies t
   assert.doesNotMatch(appServer, /\.vscode|extensions\\openai|codex legacy/i);
 });
 
+test("old runtime cleanup runs only after a fresh owned backend passes readiness", () => {
+  const start = appServer.slice(appServer.indexOf("function Start-Backend"), appServer.indexOf("function Stop-Backend"));
+  assert.match(start, /already owned and healthy\.'\s+return/);
+  assert.match(start, /if \(\(Get-ListeningPid\) -eq \$process\.Id -and \(Test-BackendReady\) -and \(Get-OwnedBackend\)\) \{\s+Write-Output[^\n]+\s+Clear-OldMobileRuntimes \$kernel\s+return/);
+  assert.equal((appServer.match(/Clear-OldMobileRuntimes \$kernel/g) ?? []).length, 1);
+  assert.match(appServer, /Get-Process -ErrorAction Stop \| Where-Object \{ \$_\.ProcessName -like 'codex\*' \}/);
+  assert.match(appServer, /\$exe = Get-CodexProcessImagePath \$p/);
+  assert.match(appServer, /NtQuerySystemInformation\(SystemProcessIdInformation/);
+  assert.match(appServer, /if \(-not \$exe\) \{\s+throw 'Cannot verify every Codex process executable path'/);
+  assert.match(appServer, /runningExecutables = @\(\$running\)/);
+});
+
 test("App Server and Gateway use one private fixed port, no shared upstream", () => {
   assert.match(appServer, /'ws:\/\/127\.0\.0\.1:45891'/);
   assert.match(appServer, /@\(.*'app-server'.*'--listen'.*\$listenUrl.*\)/);

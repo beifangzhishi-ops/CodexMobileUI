@@ -146,6 +146,94 @@ function Set-CodexNetworkEnvironment {
   if (-not $env:NO_PROXY) { $env:NO_PROXY = 'localhost,127.0.0.1,::1' }
 }
 
+function Get-CodexProcessImagePath($process) {
+  $exe = [string]$process.Path
+  if ($exe) { return $exe }
+  # A SYSTEM sandbox service can deny even PROCESS_QUERY_LIMITED_INFORMATION.
+  # Query the kernel's actual image path by PID, not the service's configured
+  # ImagePath (which can change without restarting the process).
+  if (-not ('MobileUIRuntimeProcessPath' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class MobileUIRuntimeProcessPath {
+  [StructLayout(LayoutKind.Sequential)]
+  private struct UnicodeString {
+    public ushort Length;
+    public ushort MaximumLength;
+    public IntPtr Buffer;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct ProcessIdInformation {
+    public IntPtr ProcessId;
+    public UnicodeString ImageName;
+  }
+  [DllImport("ntdll.dll")]
+  private static extern int NtQuerySystemInformation(int kind,
+    ref ProcessIdInformation info, int size, out int returned);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern uint QueryDosDevice(string name, StringBuilder target, int capacity);
+  public static string Query(int pid) {
+    const int SystemProcessIdInformation = 88;
+    const ushort capacity = 65534;
+    IntPtr buffer = Marshal.AllocHGlobal(capacity);
+    try {
+      var info = new ProcessIdInformation {
+        ProcessId = new IntPtr(pid),
+        ImageName = new UnicodeString { Buffer = buffer, MaximumLength = capacity }
+      };
+      int returned;
+      if (NtQuerySystemInformation(SystemProcessIdInformation, ref info,
+          Marshal.SizeOf(typeof(ProcessIdInformation)), out returned) != 0 ||
+          info.ImageName.Length == 0 || info.ImageName.Length > capacity ||
+          info.ImageName.Buffer != buffer || info.ImageName.Length % 2 != 0) return null;
+      string native = Marshal.PtrToStringUni(buffer, info.ImageName.Length / 2);
+      foreach (string root in Environment.GetLogicalDrives()) {
+        string drive = root.TrimEnd('\\');
+        var target = new StringBuilder(32768);
+        if (QueryDosDevice(drive, target, target.Capacity) == 0) continue;
+        string prefix = target.ToString().Split('\0')[0] + "\\";
+        if (native.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
+          return drive + native.Substring(prefix.Length - 1);
+        }
+      }
+      return null;
+    } finally { Marshal.FreeHGlobal(buffer); }
+  }
+}
+'@
+  }
+  return [MobileUIRuntimeProcessPath]::Query($process.Id)
+}
+
+function Clear-OldMobileRuntimes([string]$activeExecutable) {
+  try {
+    $running = @()
+    foreach ($p in @(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -like 'codex*' })) {
+      $exe = Get-CodexProcessImagePath $p
+      if (-not $exe) {
+        throw 'Cannot verify every Codex process executable path'
+      }
+      $running += $exe
+    }
+    $request = @{
+      runtimeRoot = $runtimeRoot
+      activeExecutable = $activeExecutable
+      runningExecutables = @($running)
+    } | ConvertTo-Json -Depth 5 -Compress
+    $reportText = $request | & node.exe $runtimeScript 'cleanup'
+    if ($LASTEXITCODE -ne 0) { throw 'Runtime cleanup could not complete' }
+    $report = $reportText | ConvertFrom-Json
+    Write-Output ('MobileUI retired runtime copies removed: ' + $report.removed)
+    if ($report.failed -gt 0 -or $report.retained -gt 0) {
+      Write-Warning ('Runtime cleanup deferred or skipped: ' + ($report.failed + $report.retained))
+    }
+  } catch {
+    Write-Warning 'MobileUI runtime cleanup skipped; the healthy App Server remains running.'
+  }
+}
+
 function Start-Backend {
   Assert-IsolatedHome
   $owner = Get-OwnedBackend
@@ -169,6 +257,7 @@ function Start-Backend {
   while ((Get-Date) -lt $deadline) {
     if ((Get-ListeningPid) -eq $process.Id -and (Test-BackendReady) -and (Get-OwnedBackend)) {
       Write-Output ('MobileUI isolated App Server started; PID=' + $process.Id)
+      Clear-OldMobileRuntimes $kernel
       return
     }
     if ($process.HasExited) { break }

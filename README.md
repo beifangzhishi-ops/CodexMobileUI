@@ -681,6 +681,7 @@ Not yet validated on a physical device: first-send/project/move/title flows, on-
 - `Login-CodexMobile.cmd`: separate native Codex login into the private data home.
 - `scripts/mobile-launcher.ps1`: explicit start/stop/status orchestration.
 - `scripts/mobile-app-server.ps1`: private backend ownership, runtime selection and health. Under restricted CCM, ownership requires private kernel path + PID file birth time + verified loopback listener instead of unavailable WMI command-line inspection.
+- A fresh healthy App Server start automatically removes unused MobileUI-owned kernel copies from `.runtime/mobile`. The current copy and copies used by any running Codex executable are preserved; Desktop installations, caches and Codex data homes are outside cleanup.
 - `scripts/probe-private-backend.mjs` / `npm.cmd run probe:private`: read-only local initialize, project/thread counts and native account-presence check without displaying user records.
 - `scripts/gateway-only.ps1`: authenticated Gateway lifecycle. Its private `.env` must specify `CODEX_APP_SERVER_WS=ws://127.0.0.1:45891` before a new Gateway is started.
 - `scripts/install-gateway-task.ps1`: idempotently install or migrate the on-demand Gateway task and the user-logon Startup task. Run it only from an explicitly authorized host setup session. It does not start either task.
