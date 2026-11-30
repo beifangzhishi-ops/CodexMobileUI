@@ -16,8 +16,6 @@ const diagnosticsExport = readFileSync(new URL("../src/diagnostics/export.ts", i
 const diagnosticsPanel = readFileSync(new URL("../src/diagnostics/DiagnosticsPanel.tsx", import.meta.url), "utf8");
 const diagnosticsDownload = readFileSync(new URL("../native/diagnostics/DiagnosticsDownloadModule.kt", import.meta.url), "utf8");
 const diagnosticsSync = readFileSync(new URL("../scripts/sync-diagnostics-native.mjs", import.meta.url), "utf8");
-const splashColors = readFileSync(new URL("../android/app/src/main/res/values/colors.xml", import.meta.url), "utf8");
-const splashStyles = readFileSync(new URL("../android/app/src/main/res/values/styles.xml", import.meta.url), "utf8");
 const packageSettings = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const packageLock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
 const androidStableBuild = readFileSync(new URL("../scripts/build-android-stable.ps1", import.meta.url), "utf8");
@@ -40,9 +38,8 @@ test("cold start resolves the stored Tailnet coordinator before showing shared U
 });
 
 test("native splash and web container stay dark until the shared UI loads", () => {
-  assert.match(splashColors, /name="splashscreen_background">#000000</);
-  assert.match(splashStyles, /name="Theme\.App\.SplashScreen" parent="Theme\.SplashScreen"/);
-  assert.match(splashStyles, /name="windowSplashScreenBackground">@color\/splashscreen_background</);
+  assert.equal(appSettings.expo.splash.backgroundColor, "#000000");
+  assert.equal(appSettings.expo.plugins.find(p => Array.isArray(p) && p[0] === "expo-splash-screen")?.[1]?.backgroundColor, "#000000");
   assert.match(mainApp, /backgroundColor: '#101010'/);
   assert.match(mainApp, /startInLoadingState/);
   assert.match(mainApp, /renderLoading=/);

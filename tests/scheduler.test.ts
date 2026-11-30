@@ -157,7 +157,7 @@ test('overdue schedules get missed records instead of backlog execution', () => 
   } finally { store.close(); }
 });
 
-test('isolated Git worktrees persist per task without changing the source checkout', async (t) => {
+test('isolated Git worktrees persist per task without changing the source checkout', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'scheduler-git-'));
   const repo = join(directory, 'source');
   const state = join(directory, 'state');
@@ -166,15 +166,7 @@ test('isolated Git worktrees persist per task without changing the source checko
     const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], {
       windowsHide: true, stdio: 'pipe', timeout: 30_000,
     });
-    try { git('init', '-q'); }
-    catch (error) {
-      // CCM sandbox may forbid subprocess spawning inside a Node test process.
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'EPERM') {
-        t.skip('CCM sandbox denied git subprocess spawning');
-        return;
-      }
-      throw error;
-    }
+    git('init', '-q');
     writeFileSync(join(repo, 'tracked.txt'), 'source');
     git('add', 'tracked.txt');
     git('-c', 'user.name=Automation Test', '-c', 'user.email=test@example.invalid',

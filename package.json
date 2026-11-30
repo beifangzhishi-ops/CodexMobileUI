@@ -17,6 +17,7 @@
     "test": "tsc -p tsconfig.tests.json && node .tmp/testdist/tests/all.js",
     "test:host": "node --test --test-isolation=none tests/mobile-runtime.test.js tests/mobile-launcher-contract.test.js tests/mobile-lifecycle-contract.test.mjs tests/widget-shortcut.test.mjs",
     "test:build": "node --test --test-isolation=none tests/android-build-state.test.mjs",
+    "test:android-generated": "node --test --test-isolation=none tests/android-generated-contract.test.mjs",
     "test:visual": "node --test --test-isolation=none tests/visual-ui-contract.test.mjs tests/dependency-cache.test.mjs",
     "check": "npm run typecheck && npm run typecheck:gateway && npm run test && npm run test:host && npm run test:build && npm run test:visual",
     "export:android": "expo export --platform android"
