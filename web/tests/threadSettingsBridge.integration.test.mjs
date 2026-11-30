@@ -5,6 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { SchedulerService } from '../../dist/gateway/schedulerService.js';
+import { handleAutomationHttp } from '../../dist/gateway/schedulerHttp.js';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -30,7 +33,7 @@ async function waitForReady(child, file) {
   throw Error('Bridge readiness timed out: ' + child.output());
 }
 
-function startBridge(fixture, mode, port, readyPath, preload, agentPort = 0, nativePort) {
+function startBridge(fixture, mode, port, readyPath, preload, agentPort = 0, nativePort, schedulerPort) {
   const child = spawn(process.execPath, ['--require', preload,
     resolve(fixture, 'web/server/bridge.mjs'), mode], {
     cwd: fixture, windowsHide: true,
@@ -40,6 +43,7 @@ function startBridge(fixture, mode, port, readyPath, preload, agentPort = 0, nat
       CODEX_BRIDGE_TEST_READY_FILE: readyPath,
       CODEX_BRIDGE_TEST_AGENT_PORT: String(agentPort),
       CODEX_BRIDGE_TEST_NATIVE_PORT: String(nativePort),
+      CODEX_BRIDGE_TEST_SCHEDULER_PORT: String(schedulerPort),
     },
   });
   let output = '';
@@ -92,7 +96,7 @@ function call(socket, id, method, params) {
   });
 }
 
-test('isolated Coordinator and peer Agent validate thread settings against native fixtures', async (t) => {
+test('isolated Coordinator and peer Agent validate thread settings and independent scheduler routing', async (t) => {
   const fixture = resolve(repo, '.tmp', 'thread-settings-bridge-' + randomUUID());
   const state = resolve(fixture, '.state');
   const agentState = resolve(fixture, 'web/.state');
@@ -177,6 +181,19 @@ test('isolated Coordinator and peer Agent validate thread settings against nativ
     return server;
   });
 
+  const localToken = 'b'.repeat(64);
+  const schedulerFixtures = await Promise.all([state, agentState].map(async dir => {
+    const tokenFile = resolve(dir, 'reminder-feed-token');
+    await writeFile(tokenFile, localToken);
+    // This scheduler has no usable Codex App Server or model connection.
+    const service = new SchedulerService(resolve(dir, 'scheduler-state.json'), 'ws://127.0.0.1:0');
+    const server = createHttpServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/internal/automation') void handleAutomationHttp(req, res, service, tokenFile);
+      else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ events: [] }));
+    });
+    await new Promise((ok, bad) => server.listen(0, '127.0.0.1', ok).once('error', bad));
+    return { service, server, port: server.address().port };
+  }));
   const preload = resolve(fixture, 'bind-fixture-ports.cjs');
   await writeFile(preload, [
     "const fs = require('node:fs');",
@@ -190,6 +207,25 @@ test('isolated Coordinator and peer Agent validate thread settings against nativ
     '      JSON.stringify({ port: this.address().port }), "utf8"));',
     '  }',
     '  return originalListen.apply(this, args);',
+    '};',
+    'const originalFetch = globalThis.fetch;',
+    'globalThis.fetch = (input, options = {}) => {',
+    '  const url = new URL(input);',
+    '  if (url.hostname === "127.0.0.1" && url.port === "48889") {',
+    '    const headers = new Headers(options.headers); headers.set("host", "127.0.0.1:48889");',
+    '    url.port = process.env.CODEX_BRIDGE_TEST_SCHEDULER_PORT;',
+    '    return new Promise((resolve, reject) => {',
+    '      const req = http.request(url, { method: options.method || "GET", headers: Object.fromEntries(headers) }, res => {',
+    '        const parts = []; res.on("data", part => parts.push(part));',
+    '        res.on("end", () => resolve(new Response(Buffer.concat(parts), { status: res.statusCode, headers: res.headers })));',
+    '        res.on("error", reject);',
+    '      }); req.on("error", reject); req.end(options.body);',
+    '    });',
+    '  }',
+    '  if (url.port === "4191" && Number(process.env.CODEX_BRIDGE_TEST_AGENT_PORT)) {',
+    '    url.hostname = "127.0.0.1"; url.port = process.env.CODEX_BRIDGE_TEST_AGENT_PORT;',
+    '  }',
+    '  return originalFetch(url, options);',
     '};',
     'const originalConnect = net.connect;',
     'net.connect = function (...args) {',
@@ -225,13 +261,48 @@ test('isolated Coordinator and peer Agent validate thread settings against nativ
   const sockets = [];
   try {
     const agentReady = resolve(fixture, 'agent-ready.json');
-    agent = startBridge(fixture, 'agent', agentPort, agentReady, preload, 0, peerNativePort);
+    agent = startBridge(fixture, 'agent', agentPort, agentReady, preload, 0, peerNativePort, schedulerFixtures[1].port);
     await waitForReady(agent, agentReady);
     const coordinatorReady = resolve(fixture, 'coordinator-ready.json');
     coordinator = startBridge(fixture, 'coordinator', coordinatorPort, coordinatorReady, preload,
-      agentPort, localNativePort);
+      agentPort, localNativePort, schedulerFixtures[0].port);
     await waitForReady(coordinator, coordinatorReady);
 
+    // No browser WebSocket is opened for any of these requests.
+    const task = { name: 'fixture reminder', prompt: 'offline reminder', projectId: '', modelMode: 'none',
+      schedule: { kind: 'daily', hour: 9, minute: 0 }, timeZone: 'UTC', conversationMode: 'new',
+      threadId: null, model: null, effort: null, workspaceMode: 'project', permissionMode: 'read-only' };
+    const automation = (hostId, method, params, suppliedOrigin = origin) => new Promise((ok, bad) => {
+      const body = JSON.stringify({ hostId, method, params });
+      const req = httpRequest({ host: '127.0.0.1', port: coordinatorPort, path: '/api/automation', method: 'POST',
+        headers: { Host: 'node.example.ts.net:4190', Origin: suppliedOrigin, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } },
+      res => {
+        const chunks = []; res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => ok({ status: res.statusCode, json: () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          assert.equal(res.statusCode, 200, hostId + ' ' + method + ': ' + text);
+          assert.ok(text, hostId + ' ' + method + ' empty response');
+          return JSON.parse(text);
+        } }));
+        res.on('error', bad);
+      });
+      req.on('error', bad); req.end(body);
+    });
+    assert.equal((await automation('6v', 'automation/list', {}, 'https://untrusted.example')).status, 403);
+    assert.equal((await fetch('http://127.0.0.1:' + agentPort + '/internal/automation', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ method: 'automation/list', params: {} }),
+    })).status, 403);
+    for (const hostId of ['6v', 'noha']) {
+      const params = { operationId: randomUUID(), queuedAt: new Date().toISOString(), task };
+      for (let attempt = 0; attempt < 2; attempt++)
+        assert.deepEqual(await (await automation(hostId, 'automation/create', params)).json(), { result: { ok: true } });
+      const list = await (await automation(hostId, 'automation/list', {})).json();
+      assert.equal(list.result.data.length, 1);
+      assert.equal(list.result.data[0].id, params.operationId);
+      const run = await (await automation(hostId, 'automation/run', { id: params.operationId })).json();
+      assert.equal(run.result.state, 'completed');
+      assert.equal(run.result.reminder.text, task.prompt);
+    }
     for (const hostId of ['6v', 'noha']) {
       const nativeHost = hostFixtures.find((host) => host.hostId === hostId);
       assert.ok(nativeHost);
@@ -307,5 +378,9 @@ test('isolated Coordinator and peer Agent validate thread settings against nativ
     await stop(coordinator);
     await stop(agent);
     await Promise.all(nativeServers.map((server) => new Promise((resolveClose) => server.close(resolveClose))));
+    for (const { server, service } of schedulerFixtures) {
+      await new Promise(resolveClose => server.close(resolveClose));
+      service.close();
+    }
   }
 });

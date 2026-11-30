@@ -3,8 +3,13 @@
 ## Architecture
 
 The **per-computer Gateway process** owns the scheduler. The shared Web UI
-sends `web/automation` through the private Web Bridge, which calls
-`automation/*` over the authenticated Gateway WebSocket `/connect`.
+posts bounded `automation/*` requests to the same-origin Coordinator
+`/api/automation` endpoint. For a remote host, the Coordinator calls the
+registered Web Agent's peer-authenticated `/internal/automation` endpoint.
+The local Web service calls the Gateway's loopback-only
+`/internal/automation` endpoint with the private reminder-feed token. None of
+these connections waits for a Codex App Server WebSocket. Native model/project
+selection is checked by the Gateway only for model tasks.
 Every task belongs to exactly one host. Model tasks also belong to a native
 Codex project on that host. Execution and reminder storage are host-local.
 
@@ -33,9 +38,22 @@ and reuses the existing notification stream. Remote reads go through the
 registered Web Agent with its own peer credential. Each host's Web service
 reads its Gateway over loopback using a separate local token. Neither feed
 connects to the App Server. Browser and supported Android system notifications open
-the reminder record. Task management still uses the existing Web host
-connection. With system notifications disabled, the record is available in the
-task inbox.
+the reminder record. With system notifications disabled, the record is
+available in the task inbox.
+
+The shared browser/WebView stores task mutations in a persistent, per-origin
+local queue before returning to the list. The mounted app attempts synchronization
+on save, reconnection and every five seconds, including while viewing chats.
+Pending records overlay the last confirmed task list and retain their host.
+One mutation per task may be pending at a time. A failed validation or revision
+conflict remains visible until dismissed. Server receipts are committed with
+the task mutation in SQLite and contain only an operation hash and acknowledgement;
+replaying an acknowledged create, edit, pause or delete cannot reapply it.
+The confirmed task's updatedAt is the compare-and-swap revision. A one-time
+reminder queued before its due time but synchronized after it is delivered
+once as an overdue reminder. Model tasks retain their existing schedule and
+native-validation policy. Scheduling and notification delivery stay on the
+Gateway, not the browser or Android.
 
 ## Client contract (v1)
 
@@ -83,7 +101,10 @@ the existing default-model value remains `model: null`. For model tasks,
 `conversationMode: 'new'` creates a new native thread
 every run; `resume` uses `threadId` or creates one on the first run and stores
 its ID for later runs. The task list and run history are authoritative server
-state. Results with a native `threadId` open the run's chat; reminder records
+state. Queued mutations add `operationId` (UUID), `queuedAt` (ISO timestamp)
+and, for existing tasks, `expectedUpdatedAt` to the method parameters and
+return `{ok: true}` after the atomic commit. The client then reads the confirmed
+list. Results with a native `threadId` open the run's chat; reminder records
 open in the task page with the saved title and text.
 
 Recurrences: `once`, `hourly`, `daily`, `weekdays`, `weekly`, or a restricted

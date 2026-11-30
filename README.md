@@ -15,6 +15,7 @@ native-client and quota-protection limitations.
 - Streaming messages, tool activity, model selection, permissions, approvals, goals, side chats and context compaction.
 - Completed turns collapse their intermediate activity under a native elapsed-time summary, leaving the final reply visible; the same expandable view is used in main and side chats.
 - File and image attachments, private file previews, inline Visualize components, notifications and quota indicators.
+- Scheduled task edits are saved to a persistent local synchronization queue; model-free reminder management uses independent authenticated Gateway HTTP instead of waiting for Codex connectivity. See [scheduled tasks](docs/automations.md).
 - Android WebView reuses the shared web interface; Windows users use a browser. The standalone EXE line was retired on 2026-11-27.
 
 - DeepSeek Harness (DSH) runs as an independent native backend in the same chat interface, with shared task scheduling, plugin management and file delivery. Choose the Agent in the new-chat composer. See [DSH integration and local sign-in](docs/dsh-integration.md).

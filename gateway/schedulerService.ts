@@ -1,4 +1,5 @@
 import { resolve, dirname } from 'node:path';
+import { createHash } from 'node:crypto';
 import { SchedulerStore, type Task } from './scheduler.js';
 import { executeScheduledTask, SchedulerNativeClient } from './schedulerRunner.js';
 import { inspectGitProject, ensureTaskWorktree } from './schedulerWorktree.js';
@@ -152,10 +153,30 @@ export class SchedulerService {
 
   async handle(method: string, raw: unknown): Promise<unknown> {
     if (!object(raw)) throw new Error('INVALID_PARAMS');
-    const params = raw;
+    const { operationId, expectedUpdatedAt, queuedAt, ...params } = raw;
+    const mutation = ['automation/create', 'automation/update', 'automation/toggle', 'automation/delete'].includes(method);
+    if (operationId !== undefined && (!mutation || typeof operationId !== 'string' ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(operationId))) throw Error('INVALID_PARAMS');
+    if (queuedAt !== undefined && (!operationId || typeof queuedAt !== 'string' ||
+        !Number.isFinite(Date.parse(queuedAt)))) throw Error('INVALID_PARAMS');
+    const queued = typeof queuedAt === 'string' ? queuedAt : undefined;
+    if (expectedUpdatedAt !== undefined && (!operationId || method === 'automation/create' ||
+        typeof expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(expectedUpdatedAt)))) throw Error('INVALID_PARAMS');
+    const signature = operationId ? createHash('sha256').update(JSON.stringify([method, raw])).digest('hex') : '';
+    const prior = operationId ? this.store.operation(operationId as string, signature) : null;
+    if (prior) return prior.result;
+    const checkRevision = () => {
+      if (expectedUpdatedAt !== undefined && this.store.get(String(params.id))?.updatedAt !== expectedUpdatedAt)
+        throw Error('TASK_CONFLICT');
+    };
+    const commit = (fn: () => unknown) => {
+      const apply = () => { checkRevision(); return fn(); };
+      return operationId ? this.store.commitOperation(operationId as string, signature, () => { apply(); return { ok: true }; }) : apply();
+    };
     const only = (...keys: string[]) => {
       if (Object.keys(params).some((key) => !keys.includes(key))) throw new Error('INVALID_PARAMS');
     };
+    checkRevision();
     switch (method) {
       case 'automation/list': only(); return { data: this.store.list() };
       case 'automation/inbox': only(); return { data: this.store.unseen() };
@@ -170,26 +191,29 @@ export class SchedulerService {
       case 'automation/create': {
         only('task');
         // Validate and inspect the authoritative native catalog before persistence.
-        const task = this.store.createDraft(params.task);
+        const task = this.store.createDraft(params.task, new Date(), queued);
         if (task.modelMode !== 'none') await this.checkNativeSelection(task);
-        return this.store.create(params.task);
+        return commit(() => this.store.create(params.task, new Date(), operationId as string | undefined, queued));
       }
       case 'automation/update': {
         only('id', 'patch');
         if (!identifier(params.id) || this.busy.has(params.id)) throw new Error('TASK_BUSY');
-        const task = this.store.previewUpdate(params.id, params.patch);
+        const task = this.store.previewUpdate(params.id, params.patch, new Date(), queued);
         if (task.modelMode !== 'none') await this.checkNativeSelection(task);
-        return this.store.update(params.id, params.patch);
+        return commit(() => {
+          if (this.busy.has(params.id as string)) throw Error('TASK_BUSY');
+          return this.store.update(params.id as string, params.patch, new Date(), queued);
+        });
       }
       case 'automation/toggle':
         only('id', 'enabled');
         if (!identifier(params.id) || typeof params.enabled !== 'boolean') throw new Error('INVALID_PARAMS');
-        return this.store.toggle(params.id, params.enabled);
+        return commit(() => this.store.toggle(params.id as string, params.enabled as boolean));
       case 'automation/delete':
         only('id');
         if (!identifier(params.id)) throw new Error('INVALID_PARAMS');
         if (this.busy.has(params.id)) throw new Error('TASK_BUSY');
-        this.store.remove(params.id); return { ok: true };
+        return commit(() => { this.store.remove(params.id as string); return { ok: true }; });
       case 'automation/run':
         only('id');
         if (!identifier(params.id)) throw new Error('INVALID_PARAMS');

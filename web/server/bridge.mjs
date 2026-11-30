@@ -131,6 +131,11 @@ const automationMethods = new Set([
  * never open a competing SchedulerService / SQLite writer.
  */
 async function requestLocalGateway(method, params) {
+  if (automationMethods.has(method)) {
+    const token = readFileSync(resolve('.state/reminder-feed-token'), 'utf8').trim();
+    if (!/^[a-f0-9]{64}$/.test(token)) throw Error('AUTOMATION_UNAVAILABLE');
+    return postAutomation('http://127.0.0.1:48889/internal/automation', token, { method, params });
+  }
   const roster = JSON.parse(readFileSync(resolve('.state/mobile-tailnet-hosts.json'), 'utf8'));
   const machine = localHostId;
   const entry = Array.isArray(roster) && roster.find((item) => item?.name === machine);
@@ -383,6 +388,35 @@ async function readReminderEvents(url, token, after) {
   return (await response.json()).events;
 }
 
+async function postAutomation(url, token, body) {
+  const response = await fetch(url, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), redirect: 'error',
+    signal: AbortSignal.timeout(['automation/create', 'automation/update'].includes(body.method) &&
+      (body.params.task ?? body.params.patch)?.modelMode !== 'none' ? 180000 : 15000),
+  });
+  if (!response.ok) { await response.body?.cancel(); throw Error('AUTOMATION_UNAVAILABLE'); }
+  const value = await response.json();
+  if (typeof value?.error === 'string') throw Error(value.error);
+  if (!value || !('result' in value)) throw Error('AUTOMATION_UNAVAILABLE');
+  return value.result;
+}
+async function automationBody(req) {
+  const chunks = []; let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length; if (bytes > 65536) throw Error('INVALID_PARAMS'); chunks.push(chunk);
+  }
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (!body || typeof body !== 'object' || !automationMethods.has(body.method) ||
+      !body.params || typeof body.params !== 'object' || Array.isArray(body.params) ||
+      JSON.stringify(body.params).length > 32000) throw Error('INVALID_PARAMS');
+  return body;
+}
+function automationReply(res, value) {
+  if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(value));
+}
+const automationError = error => /^[A-Z][A-Z_]{2,80}$/.test(error?.message) ? error.message : 'AUTOMATION_UNAVAILABLE';
+
 async function readLocalReminderEvents(after) {
   const token = readFileSync(resolve('.state/reminder-feed-token'), 'utf8').trim();
   if (!/^[a-f0-9]{64}$/.test(token)) throw Error('REMINDER_FEED_UNAVAILABLE');
@@ -436,6 +470,15 @@ const server = http.createServer((req, res) => {
     })();
     return;
   }
+  if (!coordinator && req.method === 'POST' && req.url === '/internal/automation') {
+    if (req.headers.origin || !privatePeerAuthorized(req)) { res.writeHead(403).end(); return; }
+    void (async () => {
+      const body = await automationBody(req);
+      if (Object.keys(body).sort().join(',') !== 'method,params') throw Error('INVALID_PARAMS');
+      return requestLocalGateway(body.method, body.params);
+    })().then(result => automationReply(res, { result })).catch(error => automationReply(res, { error: automationError(error) }));
+    return;
+  }
   const reminderRequest = !coordinator && req.method === 'GET' &&
     /^\/internal\/reminder-events\?after=(0|[1-9]\d{0,15})$/.exec(req.url ?? '');
   if (reminderRequest) {
@@ -461,6 +504,25 @@ const server = http.createServer((req, res) => {
   }
   const requestUrl = new URL(req.url ?? '/', 'http://localhost');
   const name = requestUrl.pathname;
+  if (name === '/api/automation' && req.method === 'POST' && requestUrl.search === '') {
+    if (req.headers.origin !== config.origin || !String(req.headers['content-type'] ?? '').startsWith('application/json')) {
+      res.writeHead(403).end(); return;
+    }
+    void (async () => {
+      const body = await automationBody(req);
+      if (Object.keys(body).sort().join(',') !== 'hostId,method,params' || !hostRegistry.has(body.hostId)) throw Error('INVALID_PARAMS');
+      if (body.hostId === '6v') return requestLocalGateway(body.method, body.params);
+      if (body.hostId !== 'noha' && ['automation/create', 'automation/update', 'automation/run', 'automation/toggle'].includes(body.method)) {
+        const setting = quotaGuardStore.readAuthoritativeSync();
+        if (setting.enabled || setting.pending) throw Error('QUOTA_GUARD_ADDITIONAL_PEERS');
+      }
+      const peer = hostRegistry.get(body.hostId);
+      const url = new URL('/internal/automation', peer.peerUrl);
+      url.protocol = 'http:';
+      return postAutomation(url, peer.credential, { method: body.method, params: body.params });
+    })().then(result => automationReply(res, { result })).catch(error => automationReply(res, { error: automationError(error) }));
+    return;
+  }
   if (name === '/api/hosts' && req.method === 'GET' && requestUrl.search === '') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ primaryHostId: hostRegistry.primaryHostId, hosts: hostRegistry.list() }));

@@ -3,6 +3,8 @@ import { CalendarClock, Check, ChevronLeft, Clock3, Pause, Play, Plus, RefreshCw
 import { taskName, type Task, type TaskInput, type NamedTaskInput, type TaskRun, type TaskSchedule } from '../../shared/automation';
 import type { Host, HostId } from './types';
 import type { NativeProject, NativeModel } from './nativeProtocol';
+import { cacheTaskRows, readTaskRows, taskRequest, enqueueTask, projectTasks, usePendingTasks, discardRejectedTask,
+  type OwnedTask, type OwnedRun, type HostRows } from './automationSync';
 
 type Props = {
   hosts: readonly Host[];
@@ -13,14 +15,11 @@ type Props = {
   dshModels: Record<HostId, NativeModel[]>;
   dshStatus: Record<HostId, string>;
   enableDsh:()=>void;
-  status: Record<HostId, 'connecting' | 'online' | 'offline'>;
-  request: (host: HostId, method: string, params: Record<string, unknown>,timeout?:number) => Promise<unknown>;
+
   onOpenThread: (host: HostId, threadId: string) => void;
   onNewChat: () => void;
 };
-type OwnedTask = Task & { hostId: HostId };
-type OwnedRun = TaskRun & { hostId: HostId };
-type HostRows = { tasks: OwnedTask[]; inbox: OwnedRun[] };
+
 type Mode = 'list' | 'editor' | 'details';
 type Tab = 'active' | 'paused' | 'done';
 const effortLabels: Record<string, string> = {
@@ -59,12 +58,12 @@ const scheduleLabel = (s: TaskSchedule) => {
   return time;
 };
 
-export function AutomationView({ hosts, initialHost, initialReminder, projects, models, status,dshModels,dshStatus,enableDsh,
-  request, onOpenThread, onNewChat }: Props) {
+export function AutomationView({ hosts, initialHost, initialReminder, projects, models, dshModels,dshStatus,enableDsh,
+  onOpenThread, onNewChat }: Props) {
   const [host, setHost] = useState<HostId>(initialHost);
   const [mode, setMode] = useState<Mode>('list');
   const [tab, setTab] = useState<Tab>('active');
-  const [rows, setRows] = useState<Record<HostId, HostRows>>({});
+  const [rows, setRows] = useState<Record<HostId, HostRows>>(readTaskRows);
   const [unavailable, setUnavailable] = useState<HostId[]>([]);
   const refreshVersion = useRef(0);
   const detailsVersion = useRef(0);
@@ -79,12 +78,27 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const online = status[host] === 'online';
+  const refreshPending = useRef<() => void>(() => {});
+  const onQueueChange = useCallback(() => refreshPending.current(), []);
+  const pending = usePendingTasks(onQueueChange);
+  const pendingFor = (task: OwnedTask) => pending.find(p => p.hostId === task.hostId && p.taskId === task.id);
+  const syncLabel = (task: OwnedTask) => {
+    const item = pendingFor(task);
+    if (!item) return '';
+    if (item.error) return '同步失败 · ' + (({
+      TASK_CONFLICT: '任务在另一设备上发生变化', TASK_NOT_FOUND: '服务器任务已不存在',
+      SCHEDULE_IN_PAST: '执行时间已过', PROJECT_NOT_FOUND: '项目不可用',
+      MODEL_NOT_FOUND: '模型不可用', EFFORT_NOT_SUPPORTED: '思考强度不可用',
+      INVALID_TASK: '任务内容不符合要求', INVALID_SCHEDULE: '时间规则无效',
+    } as Record<string, string>)[item.error] || item.error);
+    return '待同步' + (item.method === 'automation/delete' ? '删除' : item.method === 'automation/toggle' ? (item.task.enabled ? '启用' : '暂停') : '');
+  };
+  const online = !unavailable.includes(host);
   const hostName = (id: HostId) => hosts.find((item) => item.id === id)?.displayName ?? id;
-  const tasks = hosts.flatMap(({ id }) => rows[id]?.tasks ?? [])
+  const tasks = projectTasks(Object.values(rows).flatMap(row => row.tasks), pending)
     .sort((a, b) => (a.nextRunAt ?? '\uffff').localeCompare(b.nextRunAt ?? '\uffff') ||
       b.updatedAt.localeCompare(a.updatedAt));
-  const inbox = hosts.flatMap(({ id }) => rows[id]?.inbox ?? [])
+  const inbox = Object.values(rows).flatMap(row => row.inbox)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const ownerLabel = (task: OwnedTask) => [hostName(task.hostId),task.backend==='dsh'?'DSH':'Codex', task.projectId &&
     projects.find((p) => p.hostId === task.hostId && p.id === task.projectId)?.name]
@@ -94,27 +108,39 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
   const draftModel = hostModels.find((model) => modelValue(model) === draft.model);
   const selectedModel = (selected?.backend==='dsh'?dshModels:models)[selected?.hostId??host]?.find((model) => modelValue(model) === selected?.model);
   const reminder = draft.modelMode === 'none';
-  const call = useCallback((target: HostId, method: string, params: Record<string, unknown> = {}) =>
-    request(target, 'web/automation', { method, params },['automation/create','automation/update'].includes(method)?190000:undefined), [request]);
+  useEffect(() => {
+    if (mode !== 'details' || !selected || pending.some(item => item.hostId === selected.hostId && item.taskId === selected.id)) return;
+    const confirmed = rows[selected.hostId]?.tasks.find(task => task.id === selected.id);
+    if (confirmed && confirmed.updatedAt !== selected.updatedAt) setSelected(confirmed);
+  }, [mode, selected, pending, rows]);
+  const call = taskRequest;
 
   const refresh = useCallback(async () => {
     const version = ++refreshVersion.current;
     setLoading(true);
-    const results = await Promise.all(hosts.map(async ({ id }) => {
-      if (status[id] !== 'online') return { id, rows: null };
+    const targets = new Set(['6v', ...hosts.map(({ id }) => id)]);
+    const results = await Promise.all([...targets].map(async (id) => {
+
       try {
         const [tasksData, inboxData] = await Promise.all([
           call(id, 'automation/list'), call(id, 'automation/inbox'),
         ]);
-        return { id, rows: {
+        const value = {
           tasks: dataRows<Task>(tasksData).map((task) => ({ ...task, hostId: id })),
           inbox: dataRows<TaskRun>(inboxData).map((run) => ({ ...run, hostId: id })),
-        } };
+        };
+        if (version === refreshVersion.current) {
+          cacheTaskRows(id, value);
+          setRows(previous => ({ ...previous, [id]: value }));
+          setUnavailable(previous => previous.filter(host => host !== id));
+        }
+        return { id, rows: value };
       } catch { return { id, rows: null }; }
     }));
     if (version !== refreshVersion.current) return;
+
     setRows((previous) => {
-      const next: Record<HostId, HostRows> = {};
+      const next: Record<HostId, HostRows> = { ...previous };
       for (const result of results) {
         const value = result.rows ?? previous[result.id];
         if (value) next[result.id] = value;
@@ -123,7 +149,7 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
     });
     setUnavailable(results.filter((result) => !result.rows).map(({ id }) => id));
     setLoading(false);
-  }, [hosts, status, call]);
+  }, [hosts]);
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => { void refresh(); }, 30_000);
@@ -132,7 +158,11 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
 
   const latestRefresh = useRef(refresh);
   latestRefresh.current = refresh;
-  const reminderOnline = status[initialHost] === 'online';
+  refreshPending.current = () => {
+    setRows(previous => ({ ...previous, ...readTaskRows() }));
+    void refresh();
+  };
+  const reminderOnline = !unavailable.includes(initialHost);
   useEffect(() => {
     if (!initialReminder || !reminderOnline || openedInitial.current) return;
     let current = true;
@@ -151,6 +181,17 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
 
   async function mutate(target: HostId, method: string, params: Record<string, unknown>) {
     if (busy) return;
+    if (method === 'automation/create' || method === 'automation/update' ||
+        method === 'automation/toggle' || method === 'automation/delete') {
+      try {
+        const prior = method === 'automation/create' ? undefined :
+          (selected?.hostId === target && selected.id === params.id ? selected : tasks.find(task => task.hostId === target && task.id === params.id));
+        if (method !== 'automation/create' && !prior) throw Error('TASK_NOT_FOUND');
+        enqueueTask(target, method, params, prior);
+        setError(''); setTab('active'); setMode('list'); setSelected(null);
+      } catch { setError('无法在本地保存任务，请检查存储空间或待同步状态。'); }
+      return;
+    }
     setBusy(true); setError('');
     try {
       await call(target, method, params);
@@ -187,6 +228,7 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
     const version = ++detailsVersion.current;
     setHost(task.hostId);
     setSelected(task); setMode('details'); setRuns([]); setError('');
+    if (pendingFor(task)) return;
     try {
       const result = dataRows<TaskRun>(await call(task.hostId, 'automation/runs', { taskId: task.id }));
       if (version === detailsVersion.current) setRuns(result);
@@ -224,7 +266,7 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
     void mutate(saveHost, selected ? 'automation/update' : 'automation/create',
       selected ? { id: selected.id, patch: task } : { task });
   };
-  const shown = tasks.filter((task) => tab === 'done' ? task.completed :
+  const shown = tasks.filter((task) => pendingFor(task) ? tab === 'active' : tab === 'done' ? task.completed :
     tab === 'paused' ? !task.enabled && !task.completed : task.enabled && !task.completed);
 
   return <div className="automations-view">
@@ -232,7 +274,7 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
       <strong><CalendarClock size={20}/>定时任务</strong>
       <button title="刷新" aria-label="刷新任务" disabled={loading} onClick={() => { void refresh(); }}>
         <RefreshCw size={18}/></button>
-      <button className="automations-create" disabled={!hosts.some(({ id }) => status[id] === 'online')} onClick={() => { setOpenedReminder(null); edit(); }}>
+      <button className="automations-create" onClick={() => { setOpenedReminder(null); edit(); }}>
         <Plus size={17}/>新建
       </button>
     </div>
@@ -269,11 +311,12 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
       <div className="automations-list">{shown.map((task) => <article key={JSON.stringify([task.hostId, task.id])}>
         <button className="automations-task" onClick={() => { void details(task); }}>
           <strong>{task.name}</strong>
+          {pendingFor(task) && <span role="status">{syncLabel(task)}</span>}
           <span>{scheduleLabel(task.schedule)} · {task.modelMode === 'none' ? '仅提醒' :
             ownerLabel(task)}</span>
           <span>{task.nextRunAt ? '下次：' + new Date(task.nextRunAt).toLocaleString() : '暂无下次执行时间'}</span>
         </button>
-        <button aria-label={task.enabled ? '暂停任务' : '启用任务'} disabled={busy || status[task.hostId] !== 'online'}
+        <button aria-label={task.enabled ? '暂停任务' : '启用任务'} disabled={busy || !!pendingFor(task)}
           onClick={() => { void mutate(task.hostId, 'automation/toggle', { id: task.id, enabled: !task.enabled }); }}>
           {task.enabled ? <Pause size={17}/> : <Play size={17}/>}</button>
       </article>)}</div>
@@ -358,8 +401,7 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
           <option key={effort} value={effort}>{effortLabels[effort] ?? effort}</option>)}
       </select></label>
       </>}
-      {status[saveHost] !== 'online' && <p role="status" className="automations-error">当前调度服务未连接，暂时无法保存。</p>}
-      <button className="automations-save" disabled={busy || status[saveHost] !== 'online'} onClick={save}>
+      <button className="automations-save" disabled={busy} onClick={save}>
         <Check size={17}/>{busy ? '保存中…' : selected ? '保存任务' : '创建任务'}
       </button>
     </div>}
@@ -372,12 +414,14 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
           ? effortLabels[selected.effort] ?? selected.effort : '默认'}</p>}
       {selected.modelMode !== 'none' && <p>{ownerLabel(selected)}</p>}
       <p className="automations-prompt">{selected.prompt}</p>
+      {pendingFor(selected) && <p role="status">{syncLabel(selected)} · 服务器尚未确认</p>}
+      {pendingFor(selected)?.error && <button onClick={() => { discardRejectedTask(pendingFor(selected)!); setMode('list'); }}>放弃失败的修改</button>}
       <div className="automations-buttons">
-        <button onClick={() => edit(selected)}>编辑</button>
-        <button disabled={busy || !online} onClick={() => { void mutate(selected.hostId, 'automation/run', { id: selected.id }); }}>
+        <button disabled={!!pendingFor(selected)} onClick={() => edit(selected)}>编辑</button>
+        <button disabled={busy || !online || !!pendingFor(selected)} onClick={() => { void mutate(selected.hostId, 'automation/run', { id: selected.id }); }}>
           <Play size={16}/>{selected.modelMode === 'none' ? '立即提醒' : '立即运行'}
         </button>
-        <button disabled={busy || !online} onClick={() => {
+        <button disabled={busy || !!pendingFor(selected)} onClick={() => {
           if (window.confirm(selected.modelMode === 'none' ? '删除此提醒任务？' : '删除任务定义？已生成的聊天会保留。')) {
             void mutate(selected.hostId, 'automation/delete', { id: selected.id });
           }

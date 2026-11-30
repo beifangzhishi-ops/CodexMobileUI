@@ -36,6 +36,7 @@ import { findToolLogo, parseToolLogos, toolDisplayName, type ToolLogo } from '..
 import { MessageMarkdown } from './MessageMarkdown';
 import { ProjectCreateDialog } from './ProjectCreateDialog';
 import { AutomationView } from './AutomationView';
+import { useAutomationSync } from './automationSync';
 import { useBrowserNotifications } from './useBrowserNotifications';
 import { SettingsView } from './SettingsView';
 import { PublicationPreview, type PublicationTarget } from './PublicationPreview';
@@ -177,6 +178,7 @@ function StatusMark({ status }: { status: Conversation['status'] }) {
 }
 
 export default function DesktopApp() {
+  useAutomationSync();
   const live = useLiveAgents();
   const [newBackend,setNewBackend] = useState<AgentBackend>('codex');
   useEffect(() => {
@@ -1892,8 +1894,6 @@ export default function DesktopApp() {
           dshModels={live.dsh.models}
           dshStatus={live.dsh.status}
           enableDsh={live.enableDsh}
-          status={live.status}
-          request={live.request}
           onOpenThread={(targetHost, threadId) => {
             void live.refresh(targetHost).then(() => live.select(targetHost, threadId))
               .then(() => {

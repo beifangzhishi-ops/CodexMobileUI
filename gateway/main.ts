@@ -17,6 +17,7 @@ import { PublicationStore } from './publications.js';
 import { redactNativeDiffFrame } from './redactDiff.js';
 import { HostFileError, readHostFile, writeHostFile } from './hostFiles.js';
 import { SchedulerService } from './schedulerService.js';
+import { handleAutomationHttp } from './schedulerHttp.js';
 import { QuotaGuardService } from './quotaGuardService.js';
 import { SidebarPinsStore } from './sidebarPins.js';
 import { readNativeToolImage, type VerifiedToolImage } from './toolImages.js';
@@ -151,6 +152,10 @@ export function createGateway(config: Config) {
       } catch {
         res.writeHead(503, headers).end();
       }
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/internal/automation') {
+      void handleAutomationHttp(req, res, scheduler, reminderTokenFile);
       return;
     }
     if(req.method==='POST'&&req.url==='/internal/dsh-publication'){

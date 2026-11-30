@@ -117,7 +117,10 @@ export class SchedulerStore {
         id TEXT PRIMARY KEY, task_id TEXT NOT NULL, started_at TEXT NOT NULL,
         json TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_runs_task ON runs(task_id, started_at DESC);`);
+      CREATE INDEX IF NOT EXISTS idx_runs_task ON runs(task_id, started_at DESC);
+      CREATE TABLE IF NOT EXISTS task_operations (
+        id TEXT PRIMARY KEY, signature TEXT NOT NULL, result TEXT NOT NULL
+      );`);
     // A process restart cannot prove whether a submitted native turn completed.
     for (const row of this.db.prepare('SELECT json FROM runs').all() as { json: unknown }[]) {
       const run = JSON.parse(String(row.json)) as TaskRun;
@@ -126,6 +129,23 @@ export class SchedulerStore {
   }
 
   close(): void { this.db.close(); }
+  operation(id: string, signature: string): { result: unknown } | null {
+    const row = this.db.prepare('SELECT signature,result FROM task_operations WHERE id=?').get(id);
+    if (!row) return null;
+    if (row.signature !== signature) throw new Error('OPERATION_CONFLICT');
+    return { result: JSON.parse(String(row.result)) };
+  }
+  commitOperation(id: string, signature: string, mutate: () => unknown): unknown {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prior = this.operation(id, signature);
+      const result = prior ? prior.result : mutate();
+      if (!prior) this.db.prepare('INSERT INTO task_operations(id,signature,result) VALUES(?,?,?)')
+        .run(id, signature, JSON.stringify(result));
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
   list(): Task[] {
     return (this.db.prepare('SELECT json FROM tasks').all() as { json: unknown }[])
       .map(taskOf).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -135,22 +155,37 @@ export class SchedulerStore {
     return row ? taskOf(row) : null;
   }
   private save(task: Task): Task {
+    const prior = this.get(task.id);
+    if (prior && Date.parse(task.updatedAt) <= Date.parse(prior.updatedAt)) {
+      task = { ...task, updatedAt: new Date(Date.parse(prior.updatedAt) + 1).toISOString() };
+    }
     this.db.prepare('INSERT INTO tasks(id,json) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json')
       .run(task.id, JSON.stringify(task));
     return task;
   }
-  createDraft(input: unknown, now = new Date()): Task {
+  createDraft(input: unknown, now = new Date(), queuedAt?: string): Task {
     const data = validateTaskInput(input);
-    const next = nextOccurrence(data.schedule, data.timeZone, now);
+    const next = this.nextForSave(data, now, queuedAt);
     if (!next) throw new Error('SCHEDULE_IN_PAST');
     return { ...data, id: randomUUID(), enabled: true, completed: false,
       nextRunAt: next, createdAt: now.toISOString(), updatedAt: now.toISOString() };
   }
-  create(input: unknown, now = new Date()): Task {
-    if (this.list().length >= 200) throw new Error('TASK_LIMIT');
-    return this.save(this.createDraft(input, now));
+  private nextForSave(input: NamedTaskInput, now: Date, queuedAt?: string): string | null {
+    // A one-time reminder saved locally before its due time can still be
+    // delivered once on the server if synchronization happens after that time.
+    if (queuedAt && input.modelMode === 'none' && input.schedule.kind === 'once' &&
+        Date.parse(queuedAt) < Date.parse(input.schedule.at) && Date.parse(input.schedule.at) <= now.getTime()) {
+      return input.schedule.at;
+    }
+    return nextOccurrence(input.schedule, input.timeZone, now);
   }
-  previewUpdate(id: string, patch: unknown, now = new Date()): Task {
+  create(input: unknown, now = new Date(), id?: string, queuedAt?: string): Task {
+    if (this.list().length >= 200) throw new Error('TASK_LIMIT');
+    const task = this.createDraft(input, now, queuedAt);
+    if (id && this.get(id)) throw new Error('OPERATION_CONFLICT');
+    return this.save(id ? { ...task, id } : task);
+  }
+  previewUpdate(id: string, patch: unknown, now = new Date(), queuedAt?: string): Task {
     const prior = this.get(id);
     if (!prior) throw new Error('TASK_NOT_FOUND');
     if (!plain(patch)) throw new Error('INVALID_TASK');
@@ -159,12 +194,13 @@ export class SchedulerStore {
         'nextRunAt', 'createdAt', 'updatedAt'].includes(key)).map((key) => [key, prior[key as keyof Task]])),
       ...patch,
     });
-    const next = nextOccurrence(input.schedule, input.timeZone, now);
+    const next = this.nextForSave(input, now, queuedAt);
+    if (queuedAt && !next) throw Error('SCHEDULE_IN_PAST');
     return { ...prior, ...input, completed: !next, enabled: !!next && prior.enabled,
       nextRunAt: next, updatedAt: now.toISOString() };
   }
-  update(id: string, patch: unknown, now = new Date()): Task {
-    return this.save(this.previewUpdate(id, patch, now));
+  update(id: string, patch: unknown, now = new Date(), queuedAt?: string): Task {
+    return this.save(this.previewUpdate(id, patch, now, queuedAt));
   }
   toggle(id: string, enabled: boolean, now = new Date()): Task {
     const prior = this.get(id);

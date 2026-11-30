@@ -13,7 +13,7 @@ import { SchedulerService } from '../gateway/schedulerService';
 import { ScheduleTaskCalls } from '../gateway/scheduleTaskTool';
 import { parseTaskRrule } from '../gateway/schedulerRrule';
 import { ensureTaskWorktree } from '../gateway/schedulerWorktree';
-import type { TaskInput } from '../shared/automation';
+import type { TaskInput, Task, TaskRun } from '../shared/automation';
 
 const taskInput = (now = new Date()): TaskInput => ({
   name: 'safe test', prompt: 'Read only test', projectId: 'p1',
@@ -296,4 +296,64 @@ test('native scheduler starts a real RPC-shaped turn, awaits completion and expo
     await new Promise<void>((resolve) => ws.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('queued reminder mutations are idempotent across restart and reject stale revisions', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'scheduler-queue-'));
+  const stateFile = join(directory, 'state.json');
+  let service = new SchedulerService(stateFile, 'ws://127.0.0.1:0');
+  try {
+    const task = { ...taskInput(), modelMode: 'none', projectId: '', permissionMode: 'read-only' };
+    const operationId = randomUUID(), queuedAt = new Date().toISOString();
+    const create = { task, operationId, queuedAt };
+    assert.deepEqual(await service.handle('automation/create', create), { ok: true });
+    service.close();
+    service = new SchedulerService(stateFile, 'ws://127.0.0.1:0');
+    assert.deepEqual(await service.handle('automation/create', create), { ok: true });
+    const list = async () => (await service.handle('automation/list', {}) as { data: Task[] }).data;
+    assert.equal((await list()).length, 1);
+    const original = (await list())[0];
+    assert.equal(original.id, operationId);
+    await assert.rejects(service.handle('automation/create', { ...create, task: { ...task, prompt: 'different' } }), /OPERATION_CONFLICT/);
+    const update = { id: original.id, operationId: randomUUID(), queuedAt,
+      expectedUpdatedAt: original.updatedAt, patch: { prompt: 'updated' } };
+    await service.handle('automation/update', update);
+    const changed = (await list())[0];
+    assert.notEqual(changed.updatedAt, original.updatedAt);
+    assert.equal(changed.prompt, 'updated');
+    assert.deepEqual(await service.handle('automation/update', update), { ok: true });
+    await assert.rejects(service.handle('automation/toggle', { id: original.id, operationId: randomUUID(),
+      expectedUpdatedAt: original.updatedAt, enabled: false }), /TASK_CONFLICT/);
+    const pause = { id: original.id, operationId: randomUUID(), expectedUpdatedAt: changed.updatedAt, enabled: false };
+    await service.handle('automation/toggle', pause);
+    assert.deepEqual(await service.handle('automation/toggle', pause), { ok: true });
+    assert.equal((await list())[0].enabled, false);
+    const remove = { id: original.id, operationId: randomUUID(), expectedUpdatedAt: (await list())[0].updatedAt };
+    await service.handle('automation/delete', remove);
+    assert.deepEqual(await service.handle('automation/delete', remove), { ok: true });
+    assert.deepEqual(await service.handle('automation/create', create), { ok: true });
+    assert.equal((await list()).length, 0, 'late create retry must not resurrect a deleted task');
+  } finally { service.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('a locally saved one-time reminder that becomes overdue is delivered once after synchronization', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'scheduler-queued-overdue-'));
+  const service = new SchedulerService(join(directory, 'state.json'), 'ws://127.0.0.1:0');
+  try {
+    const queuedAt = new Date(Date.now() - 300_000).toISOString();
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const task = { ...taskInput(), modelMode: 'none', projectId: '', permissionMode: 'read-only',
+      schedule: { kind: 'once', at } };
+    const params = { task, operationId: randomUUID(), queuedAt };
+    await assert.rejects(service.handle('automation/create', { task }), /SCHEDULE_IN_PAST/);
+    await service.handle('automation/create', params);
+    service.start();
+    const events = service.reminderEvents(0);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].taskId, params.operationId);
+    await service.handle('automation/create', params);
+    assert.equal(service.reminderEvents(0).length, 1);
+    const runs = await service.handle('automation/runs', { taskId: params.operationId }) as { data: TaskRun[] };
+    assert.equal(runs.data[0].reminder?.scheduledAt, at);
+  } finally { service.close(); rmSync(directory, { recursive: true, force: true }); }
 });
