@@ -16,8 +16,15 @@ test('immutable DSH runtime reuses the exact fingerprint and rejects corrupted c
       const path = join(source, file);
       await mkdir(dirname(path), { recursive: true }); await writeFile(path, file);
     }
-    const first = await prepareDshRuntime(source, store);
-    assert.deepEqual(await prepareDshRuntime(source, store), first);
+    const phases=[];
+    const first = await prepareDshRuntime(source, store, e=>phases.push(e));
+    assert.deepEqual(phases.filter(e=>e.status==='done').map(e=>e.phase),
+      ['source fingerprint','file copy','copied snapshot verification','source recheck']);
+    assert.ok(phases.filter(e=>e.status==='done').every(e=>Number.isFinite(e.ms)&&e.ms>=0));
+    phases.length=0;
+    assert.deepEqual(await prepareDshRuntime(source, store, e=>phases.push(e)), first);
+    assert.deepEqual(phases.filter(e=>e.status==='done').map(e=>e.phase),
+      ['source fingerprint','existing snapshot verification']);
     await writeFile(join(first.directory, 'resources', 'app.asar'), 'corrupt');
     await assert.rejects(prepareDshRuntime(source, store), /DSH_RUNTIME_INTEGRITY/);
     assert.equal(await readFile(join(source,'resources','app.asar'),'utf8'), 'resources/app.asar');

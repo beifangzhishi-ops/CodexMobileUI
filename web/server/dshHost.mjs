@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, rename, rm, lstat, writeFile, readFile, open } from 'node:fs/promises';
+import { createReadStream, constants } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm, lstat, writeFile, readFile, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
@@ -13,46 +13,97 @@ const SHA = /^[a-f0-9]{64}$/;
 const MAX_FRAME = 16 * 1024 * 1024;
 const SEARCH_PATCH = fileURLToPath(new URL('./dsh-search.patch.yml', import.meta.url));
 
-/** Immutable, complete Desktop carrier. Never extract or edit the installed ASAR. */
+/** Immutable complete Desktop carrier. Parallel file reads retain the exact
+ * sorted fingerprint format, with bounded memory and no installed-file edits. */
 export async function fingerprintDsh(root) {
-  const hash = createHash('sha256');
-  const walk = async (directory, prefix = '') => {
-    for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-      const path = join(directory, entry.name), rel = prefix + entry.name;
-      if (entry.isSymbolicLink()) throw Error('DSH_RUNTIME_LINK');
-      if (entry.isDirectory()) { hash.update('directory:' + rel + '\0'); await walk(path, rel + '/'); }
-      else if (entry.isFile()) {
-        const file = createHash('sha256');
-        for await (const chunk of createReadStream(path)) file.update(chunk);
-        hash.update('file:' + rel + '\0' + file.digest('hex') + '\0');
-      } else throw Error('DSH_RUNTIME_SPECIAL_FILE');
+  const entries=[];
+  const walk=async(directory,prefix='')=>{
+    for(const entry of (await readdir(directory,{withFileTypes:true})).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
+      const path=join(directory,entry.name),rel=prefix+entry.name;
+      if(entry.isSymbolicLink())throw Error('DSH_RUNTIME_LINK');
+      if(entry.isDirectory()){entries.push({rel});await walk(path,rel+'/');}
+      else if(entry.isFile())entries.push({rel,path});
+      else throw Error('DSH_RUNTIME_SPECIAL_FILE');
     }
   };
-  for (const required of REQUIRED) {
-    const stat = await lstat(join(root, required));
-    if (stat.isSymbolicLink() || (!stat.isDirectory() && (!stat.isFile() || !stat.size))) throw Error('DSH_RUNTIME_INCOMPLETE');
+  for(const required of REQUIRED){
+    const stat=await lstat(join(root,required));
+    if(stat.isSymbolicLink()||(!stat.isDirectory()&&(!stat.isFile()||!stat.size)))throw Error('DSH_RUNTIME_INCOMPLETE');
   }
   await walk(root);
+  let index=0;
+  const worker=async()=>{
+    while(index<entries.length){
+      const entry=entries[index++];
+      if(!entry.path)continue;
+      const stat=await lstat(entry.path);
+      if(!stat.isFile()||stat.isSymbolicLink())throw Error('DSH_RUNTIME_CHANGED');
+      const file=createHash('sha256');
+      if(stat.size<=1024*1024)file.update(await readFile(entry.path));
+      else for await(const chunk of createReadStream(entry.path,{highWaterMark:1024*1024}))file.update(chunk);
+      entry.digest=file.digest('hex');
+    }
+  };
+  const results=await Promise.allSettled(Array.from({length:12},worker));
+  const failed=results.find(r=>r.status==='rejected');
+  if(failed)throw failed.reason;
+  const hash=createHash('sha256');
+  for(const entry of entries)hash.update(entry.path?'file:'+entry.rel+'\0'+entry.digest+'\0':'directory:'+entry.rel+'\0');
   return hash.digest('hex');
 }
 
-export async function prepareDshRuntime(source, store) {
-  const fingerprint = await fingerprintDsh(source);
-  await mkdir(store, { recursive: true });
-  const target = join(store, fingerprint);
-  try {
-    if (await fingerprintDsh(target) !== fingerprint) throw Error('DSH_RUNTIME_INTEGRITY');
-    return { directory: target, fingerprint };
-  } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const stage = await mkdtemp(join(store, '.stage-'));
-  try {
-    const payload = join(stage, 'payload');
-    await cp(source, payload, { recursive: true, force: false, errorOnExist: true });
-    if (await fingerprintDsh(payload) !== fingerprint || await fingerprintDsh(source) !== fingerprint)
-      throw Error('DSH_RUNTIME_CHANGED');
-    await rename(payload, target);
-    return { directory: target, fingerprint };
-  } finally { await rm(stage, { recursive: true, force: true }); }
+async function copyDshTree(source,target){
+  const files=[];
+  const walk=async(from,to)=>{
+    await mkdir(to);
+    for(const entry of await readdir(from,{withFileTypes:true})){
+      const src=join(from,entry.name),dest=join(to,entry.name);
+      if(entry.isSymbolicLink())throw Error('DSH_RUNTIME_LINK');
+      if(entry.isDirectory())await walk(src,dest);
+      else if(entry.isFile())files.push({src,dest});
+      else throw Error('DSH_RUNTIME_SPECIAL_FILE');
+    }
+  };
+  await walk(source,target);
+  let index=0;
+  const worker=async()=>{
+    while(index<files.length){
+      const {src,dest}=files[index++];
+      const stat=await lstat(src);
+      if(!stat.isFile()||stat.isSymbolicLink())throw Error('DSH_RUNTIME_CHANGED');
+      await copyFile(src,dest,constants.COPYFILE_EXCL);
+    }
+  };
+  const results=await Promise.allSettled(Array.from({length:12},worker));
+  const failed=results.find(r=>r.status==='rejected');
+  if(failed)throw failed.reason;
+}
+
+export async function prepareDshRuntime(source,store,progress=()=>{}){
+  const phase=async(name,action)=>{
+    const start=performance.now();
+    progress({phase:name,status:'start'});
+    try{const result=await action();progress({phase:name,status:'done',ms:Math.round(performance.now()-start)});return result;}
+    catch(error){progress({phase:name,status:'failed',ms:Math.round(performance.now()-start)});throw error;}
+  };
+  const fingerprint=await phase('source fingerprint',()=>fingerprintDsh(source));
+  await mkdir(store,{recursive:true});
+  const target=join(store,fingerprint);
+  let existing=false;
+  try{await lstat(target);existing=true;}catch(error){if(error.code!=='ENOENT')throw error;}
+  if(existing){
+    if(await phase('existing snapshot verification',()=>fingerprintDsh(target))!==fingerprint)throw Error('DSH_RUNTIME_INTEGRITY');
+    return {directory:target,fingerprint};
+  }
+  const stage=await mkdtemp(join(store,'.stage-'));
+  try{
+    const payload=join(stage,'payload');
+    await phase('file copy',()=>copyDshTree(source,payload));
+    if(await phase('copied snapshot verification',()=>fingerprintDsh(payload))!==fingerprint)throw Error('DSH_RUNTIME_CHANGED');
+    if(await phase('source recheck',()=>fingerprintDsh(source))!==fingerprint)throw Error('DSH_RUNTIME_CHANGED');
+    await rename(payload,target);
+    return {directory:target,fingerprint};
+  }finally{await rm(stage,{recursive:true,force:true});}
 }
 
 function alive(pid) {
@@ -99,7 +150,7 @@ export class DshHost {
   #lease = null;
   #releasing = null;
   #stopping = false;
-  constructor({ root = process.cwd(), local = process.env.LOCALAPPDATA, prepare = prepareDshRuntime, spawnProcess = spawn, openBrowser = false } = {}) {
+  constructor({ root = process.cwd(), local = process.env.LOCALAPPDATA, prepare = prepareDshRuntime, spawnProcess = spawn, openBrowser = false, progress = () => {} } = {}) {
     if (!local) throw Error('DSH_LOCALAPPDATA_MISSING');
     this.root = resolve(root);
     this.source = join(local, 'Programs', 'DeepSeek Harness');
@@ -109,6 +160,7 @@ export class DshHost {
     this.prepare = prepare;
     this.spawnProcess = spawnProcess;
     this.openBrowser = openBrowser;
+    this.progress = progress;
   }
   async #acquire() {
     await mkdir(join(this.root, '.state'), { recursive: true });
@@ -152,7 +204,7 @@ export class DshHost {
     await this.#releasing;
     await this.#acquire();
     try {
-      const { directory, fingerprint } = await this.prepare(this.source, this.store);
+      const { directory, fingerprint } = await this.prepare(this.source, this.store, this.progress);
       if (this.#stopping) throw Error('DSH_HOST_STOPPING');
       await mkdir(this.home, { recursive: true });
       const stat = await lstat(this.home);

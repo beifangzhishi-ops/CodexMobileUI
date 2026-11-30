@@ -3,7 +3,7 @@
 Development branch: feat/dsh-backend.
 
 ## Runtime and interface
-- Snapshot the installed DeepSeek Harness Desktop carrier, fingerprint all files and verify the complete copy before promotion. Start the native web profile on loopback with dedicated DSH_HOME and DSH_AGENTS_HOME.
+- Snapshot the installed DeepSeek Harness Desktop carrier with bounded parallel hashing and file copying (12 workers). Preserve the sorted SHA-256 fingerprint, verify the complete copied carrier, recheck the source and promote only the verified snapshot. The interactive login launcher prints timings for each preparation phase; reuse verifies both source and existing snapshot without copying. Start the native web profile on loopback with dedicated DSH_HOME and DSH_AGENTS_HOME.
 - On authenticated boot, retain the verified carrier and one newest rollback snapshot; prune only older fingerprint-named directories. Recover a stale lease only when both recorded owner and child PIDs are confirmed dead. Ambiguous leases, still-running orphans and stale recovery guards remain fail-closed; do not kill unknown processes. Graceful bridge signals stop the monitor and owned child; forced termination recovery remains an operational limitation.
 - Private /api/dsh and /peer/dsh routes use validated operations over native Typert HTTP and multiplexed streams. Projects resolve to the verified first directory of each existing project. DSH owns its sessions and workspace registration.
 - Shared web chat selects Codex or DSH. DSH exposes its own model catalog and permission presets. Native control projections drive model, plan, goal, queue and context display. DSH submits text and attachments using native input parts and upload receipts.

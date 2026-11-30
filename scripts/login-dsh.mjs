@@ -21,7 +21,9 @@ try {
   }
 } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
-const host = new DshHost({ root, openBrowser: true });
+const host = new DshHost({ root, openBrowser: true, progress: event => {
+  console.log(event.phase + ': ' + event.status + (event.ms === undefined ? '' : ' (' + (event.ms/1000).toFixed(1) + ' s)'));
+} });
 const input = createInterface({ input: process.stdin, output: process.stdout });
 let stopping = false;
 async function stop() {
