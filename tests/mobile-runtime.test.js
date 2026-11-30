@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { requiredFiles, readRuntime, selectRuntime, prepareRuntime, runtimeStatus } from "../scripts/mobile-runtime.js";
+import { requiredFiles, readRuntime, selectRuntime, prepareRuntime, runtimeStatus, cleanupRuntimes } from "../scripts/mobile-runtime.js";
 
 function fixture(t) {
   const tempParent = path.resolve(".state", "mobile-runtime-tests");
@@ -107,4 +107,58 @@ test("Windows 短暂占用新副本时重试目录改名", (t) => {
   const saved = prepareRuntime(selected, cache);
   assert.equal(attempts, 2);
   assert.equal(readRuntime(saved.executable).fingerprint, selected.fingerprint);
+});
+
+test("清理仅移除未使用的私有旧副本，保留当前内核和旧版子进程", (t) => {
+  const { make, cache } = fixture(t);
+  const old = prepareRuntime(readRuntime(make("旧源", "v1", 1000)), cache);
+  const busy = prepareRuntime(readRuntime(make("占用源", "v2", 2000)), cache);
+  const current = prepareRuntime(readRuntime(make("新源", "v3", 3000)), cache);
+  const unrelated = make("桌面", "desktop", 4000);
+  const helper = path.join(path.dirname(busy.executable), "codex-command-runner.exe");
+  assert.deepEqual(cleanupRuntimes(cache, current.executable, [current.executable, helper, unrelated]),
+    { removed: 1, retained: 0, failed: 0 });
+  assert.equal(fs.existsSync(path.dirname(old.executable)), false);
+  assert.equal(readRuntime(busy.executable).fingerprint, busy.fingerprint);
+  assert.equal(readRuntime(current.executable).fingerprint, current.fingerprint);
+  assert.equal(fs.existsSync(unrelated), true);
+  assert.equal(cleanupRuntimes(cache, current.executable, [current.executable]).removed, 1);
+});
+
+test("进程快照不完整、未知目录、额外文件和目录链接不会被删除", (t) => {
+  const { make, cache } = fixture(t);
+  const old = prepareRuntime(readRuntime(make("旧源", "v1", 1000)), cache);
+  const current = prepareRuntime(readRuntime(make("新源", "v2", 2000)), cache);
+  assert.throws(() => cleanupRuntimes(cache, current.executable, []), /process snapshot/);
+  assert.throws(() => cleanupRuntimes(cache, current.executable, [current.executable, ""]), /process paths/);
+  assert.equal(fs.existsSync(old.executable), true);
+  fs.writeFileSync(path.join(path.dirname(old.executable), "unknown.txt"), "keep");
+  const unknown = path.join(cache, "f".repeat(64));
+  fs.mkdirSync(unknown);
+  const staging = path.join(cache, ".staging-test");
+  fs.mkdirSync(staging);
+  const source = path.dirname(make("链接目标", "v3", 3000));
+  const link = path.join(cache, "e".repeat(64));
+  fs.symlinkSync(source, link, "junction");
+  assert.deepEqual(cleanupRuntimes(cache, current.executable, [current.executable]),
+    { removed: 0, retained: 3, failed: 0 });
+  for (const directory of [unknown, staging, link, source, path.dirname(old.executable)]) {
+    assert.equal(fs.existsSync(directory), true);
+  }
+});
+
+test("占用文件清理失败不影响当前副本，并在下次启动重试", (t) => {
+  const { make, cache } = fixture(t);
+  const old = prepareRuntime(readRuntime(make("旧源", "v1", 1000)), cache);
+  const current = prepareRuntime(readRuntime(make("新源", "v2", 2000)), cache);
+  const original = fs.unlinkSync;
+  const mocked = t.mock.method(fs, "unlinkSync", (file) => {
+    if (file === old.executable) throw Object.assign(new Error("occupied"), { code: "EBUSY" });
+    return original(file);
+  });
+  assert.equal(cleanupRuntimes(cache, current.executable, [current.executable]).failed, 1);
+  assert.equal(fs.existsSync(path.join(path.dirname(old.executable), "来源.json")), true);
+  mocked.mock.restore();
+  assert.equal(cleanupRuntimes(cache, current.executable, [current.executable]).removed, 1);
+  assert.equal(readRuntime(current.executable).fingerprint, current.fingerprint);
 });
