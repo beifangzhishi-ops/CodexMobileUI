@@ -25,6 +25,7 @@ import { createHostRegistry } from './hostRegistry.mjs';
 import { DshHost } from './dshHost.mjs';
 import { DshCompletionMonitor } from './dshCompletionMonitor.mjs';
 import { attachDshBrowser, relayDshPeer } from './dshBridge.mjs';
+import { manageCodexPlugins, validPluginManagement } from './pluginManagement.mjs';
 
 // This file is copied unchanged to noha's host-only bundle for agent mode.
 // Neither endpoint ever listens on a non-loopback interface.
@@ -710,6 +711,7 @@ function allowedFrame(msg) {
     parseQuotaGuardPeerSyncRequest(p, '6v') !== null;
   if (msg.method.startsWith('web/image/')) return isValidImageRpc(msg.method, p);
   if (msg.method.startsWith('web/attachment/')) return validDocumentUploadRpc(msg.method, p);
+  if (msg.method === 'web/pluginManage') return validPluginManagement(p,'codex');
   if (msg.method === 'web/pathResolve') return subset(p, ['text', 'hosts']) &&
     Object.keys(p).length === 2 && typeof p.text === 'string' &&
     p.text.length <= 12000 && p.hosts && typeof p.hosts === 'object' &&
@@ -1141,7 +1143,11 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
         });
       }
     }
-    if (msg.method.startsWith('web/attachment/') && !remotePeer) {
+    if (msg.method === 'web/pluginManage' && !remotePeer) {
+      void manageCodexPlugins(internalRequest,msg.params)
+        .then(result=>safeSend(JSON.stringify({id:msg.id,result})))
+        .catch(error=>safeSend(JSON.stringify({id:msg.id,error:{code:-32000,message:/^PLUGIN_[A-Z_]+$/.test(error?.message)?error.message:'PLUGIN_UNCONFIRMED'}})));
+    } else if (msg.method.startsWith('web/attachment/') && !remotePeer) {
       const method = documentUploadGatewayMethod(msg.method);
       void documents.handle(method, method === 'workspace/attachmentStart'
         ? { ...msg.params, kind: 'file' } : msg.params)

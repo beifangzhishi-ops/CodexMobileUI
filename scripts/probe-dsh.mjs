@@ -21,6 +21,9 @@ try {
   connection = new DshAgentConnection(peer, { send() {}, resolveProject: async () => root, home: host.home });
   await connection.start();
   console.log('Native host and authenticated event stream ready');
+  const pluginCatalog=await connection.dispatch('pluginManage',{action:'list'});
+  assert.ok(Array.isArray(pluginCatalog.items));
+  console.log('Native plugin management catalog:',pluginCatalog.items.length,'entries');
   const list = await connection.dispatch('list', {});
   assert.deepEqual(list.sessions.items, []);
   const permissions = await connection.dispatch('permissions', {});

@@ -2248,6 +2248,7 @@ export default function DesktopApp() {
     {settingsOpen && <SettingsView key={settingsProject ? settingsProject.hostId + ':' + settingsProject.id : 'general'}
       initialBackend={currentBackend}
       dshStatus={live.dsh.status}
+      codexStatus={live.status}
       dshRequest={live.dsh.request}
       enableDsh={live.enableDsh}
       browserNotifications={browserNotifications}

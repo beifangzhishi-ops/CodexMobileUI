@@ -3,6 +3,7 @@ import { mkdir, lstat, realpath } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 import { WebSocket } from 'ws';
 import { readDshRules, writeDshRules, settingMutationAllowed } from './dshSettings.mjs';
+import { manageDshPlugins, validPluginManagement } from './pluginManagement.mjs';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const ident = value => typeof value === 'string' && ID.test(value);
@@ -15,7 +16,7 @@ const data = (value, max) => typeof value === 'string' && value.length > 0 && va
 const imgTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const request = value => ({ request: value });
 const session = sessionId => request({ sessionId });
-const known = new Set(['list', 'models', 'permissions', 'settings', 'setting', 'rulesRead', 'rulesWrite', 'plugins', 'create',
+const known = new Set(['list', 'models', 'permissions', 'settings', 'setting', 'rulesRead', 'rulesWrite', 'pluginManage', 'create',
   'follow', 'unfollow', 'page', 'prompt', 'upload', 'rename', 'archive', 'cancel',
   'model', 'permission', 'plan', 'compact', 'fork', 'queue', 'goal', 'search', 'approval', 'skills', 'attachment',
   'childFollow', 'childPage', 'childUnfollow', 'questionAnswer', 'questionContinue']);
@@ -41,8 +42,9 @@ export function validDshRequest(message) {
       !exact(message, ['id','method','params']) || !obj(message.params)) return false;
   const p = message.params;
   switch (message.method) {
-    case 'list': case 'models': case 'permissions': case 'settings': case 'rulesRead': case 'plugins':
+    case 'list': case 'models': case 'permissions': case 'settings': case 'rulesRead':
       return exact(p, []);
+    case 'pluginManage': return validPluginManagement(p,'dsh');
     case 'setting': return exact(p,['ns','path','value','revision']) && bounded(p.ns,128) && Array.isArray(p.path) && p.path.length<=8 && p.path.every(k=>bounded(k,128)) && Number.isSafeInteger(p.revision) && (typeof p.value==='string'&&p.value.length<=4096||typeof p.value==='boolean'||typeof p.value==='number'&&Number.isFinite(p.value));
     case 'rulesWrite': return exact(p,['text','revision']) && typeof p.text==='string' && Buffer.byteLength(p.text)<=131072 && !p.text.includes('\0') && typeof p.revision==='string' && /^(missing|sha256:[a-f0-9]{64})$/.test(p.revision);
     case 'create':
@@ -190,7 +192,7 @@ export class DshAgentConnection {
       }
       case 'rulesRead': return readDshRules(this.home);
       case 'rulesWrite': return writeDshRules(this.home,p);
-      case 'plugins': return peer.call('pluginInventory/list');
+      case 'pluginManage': return manageDshPlugins(peer,p);
       case 'create': {
         let cwd;
         if (p.projectId === null) {
