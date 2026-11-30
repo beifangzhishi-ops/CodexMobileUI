@@ -18,7 +18,7 @@ let connection;
 let monitor;
 try {
   const peer = await host.connect();
-  connection = new DshAgentConnection(peer, { send() {}, resolveProject: async () => root, home: host.home });
+  connection = new DshAgentConnection(peer, { send() {}, resolveProject: async () => root, home: host.home,hostId:'6v' });
   await connection.start();
   console.log('Native host and authenticated event stream ready');
   const pluginCatalog=await connection.dispatch('pluginManage',{action:'list'});
@@ -58,6 +58,11 @@ try {
   const rules=await connection.dispatch('rulesRead',{});
   const saved=await connection.dispatch('rulesWrite',{text:'# Offline probe',revision:rules.revision});
   assert.equal(saved.text,'# Offline probe');
+  const patch=await connection.dispatch('patchRead',{});
+  assert.equal(patch.filename,'cordis.patch.yml');
+  const patchSaved=await connection.dispatch('patchWrite',{text:patch.text+'\n# MobileUI offline probe\n',revision:patch.revision});
+  assert.ok(patchSaved.text.endsWith('# MobileUI offline probe\n'));
+  console.log('Native web profile YAML snapshot and revision write verified');
   console.log('Native Settings mutation and independent global rules verified');
   const command = await connection.dispatch('plan',{sessionId,active:true});
   console.log('Plan command:', JSON.stringify(command));

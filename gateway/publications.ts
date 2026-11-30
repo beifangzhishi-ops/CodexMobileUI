@@ -122,7 +122,13 @@ export class PublicationStore {
     if (!message || !Number.isSafeInteger(linkIndex) || linkIndex < 0) {
       throw Error('PUBLICATION_SELECTION_INVALID');
     }
-    const link = explicitFileLinks(message.text)[linkIndex];
+    return this.publishVerifiedText(threadId,itemId,linkIndex,message.text);
+  }
+
+  /** Only called internally after the owning bridge has proven a durable native message. */
+  async publishVerifiedText(threadId:string,itemId:string,linkIndex:number,text:string):Promise<Publication>{
+    if(!Number.isSafeInteger(linkIndex)||linkIndex<0||linkIndex>=20)throw Error('PUBLICATION_SELECTION_INVALID');
+    const link = explicitFileLinks(text)[linkIndex];
     if (!link) throw Error('PUBLICATION_SELECTION_NOT_FOUND');
     const path = resolve(link.path);
     const id = createHash('sha256').update(JSON.stringify([threadId, itemId, path])).digest('hex');

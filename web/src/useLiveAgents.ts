@@ -11,6 +11,9 @@ export function useLiveAgents(){
   const dsh=useDshAgent(codex.hosts,codex.projects,enabled);
   const native=useCallback((host:HostId,method:string,id:string,extra:Record<string,unknown>={})=>dsh.request(host,method,{sessionId:id,...extra}),[dsh.request]);
   const request=useCallback((host:HostId,method:string,params:Record<string,unknown>={},timeout?:number)=>{
+      if(method==='web/publication'&&params.method==='workspace/publication/publish'){
+        const p=obj(params.params);if(typeof p.threadId==='string'&&isDshSession(p.threadId))return native(host,'publication',p.threadId,{itemId:p.itemId,linkIndex:p.linkIndex});
+      }
       if(typeof params.threadId==='string'&&isDshSession(params.threadId)){
         if(method==='thread/archive'||method==='thread/unarchive')return native(host,'archive',params.threadId,{archived:method==='thread/archive'});
         return Promise.reject(Error('DSH_OPERATION_UNSUPPORTED'));

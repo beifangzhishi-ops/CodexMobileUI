@@ -428,10 +428,15 @@ export default function DesktopApp() {
   const optimisticPositions = useMemo(() => positionOptimisticSubmissions(
     visibleLocalSubmissions, active?.messages ?? [],
   ), [visibleLocalSubmissions, active?.messages]);
-  const mentionScope = currentHost + ':' + (currentProject ?? '');
+  const mentionScope = dshActive?'dsh:'+currentHost+':'+(active?.id??'new'):currentHost + ':' + (currentProject ?? '');
   const mentionSelectionKey = mentionScope + ':' + draftKey;
   const mentionItems = mentionByScope[mentionScope] ?? cachedMentions(mentionScope);
-  const activeMention = !dshActive && mentionOpen ? mentionQuery(draft, mentionCaret) : null;
+  const composerMentionQuery=(value:string,caret:number)=>{
+    if(!dshActive)return mentionQuery(value,caret);
+    const hit=/(^|\s)\/([^\s/]*)$/.exec(value.slice(0,caret));
+    return hit?{start:caret-hit[2].length-1,query:hit[2]}:null;
+  };
+  const activeMention = mentionOpen ? composerMentionQuery(draft, mentionCaret) : null;
   const mentionOptions = activeMention
     ? filteredMentions(mentionItems, activeMention.query) : [];
   const mentionGroups = (['plugin', 'app', 'skill'] as const).map((kind) => ({
@@ -441,8 +446,18 @@ export default function DesktopApp() {
   })).filter(({ options }) => options.length > 0);
   useEffect(() => { setMentionOpen(false); setMentionIndex(0); }, [mentionScope, draftKey]);
   useEffect(() => {
-    if (dshActive || !mentionOpen) return;
+    if (!mentionOpen) return;
     let alive = true;
+    if(dshActive){
+      if(!active){setMentionByScope(old=>({...old,[mentionScope]:[]}));return;}
+      setMentionRefreshing(true);
+      void live.dsh.request(currentHost,'skills',{sessionId:active.id}).then(raw=>{
+        const skills=obj(raw).skills;
+        const items: Mention[]=Array.isArray(skills)?skills.map(obj).filter(v=>typeof v.name==='string'&&/^[\w.-]+$/.test(v.name)&&v.userInvocable!==false).map(v=>({kind:'skill',name:String(v.name),label:String(v.name),path:'dsh-skill:'+v.name,description:String(v.description??'')})):[];
+        if(alive)setMentionByScope(old=>({...old,[mentionScope]:items}));
+      }).catch(()=>{if(alive)setMentionByScope(old=>({...old,[mentionScope]:[]}));}).finally(()=>{if(alive)setMentionRefreshing(false);});
+      return()=>{alive=false;};
+    }
     const cwd = projects.find((p) => p.hostId === currentHost && p.id === currentProject)?.roots[0];
     setMentionByScope((old) => ({ ...old, [mentionScope]: cachedMentions(mentionScope) }));
     setMentionRefreshing(true);
@@ -468,17 +483,17 @@ export default function DesktopApp() {
     draftRevisions.current[draftKey] = (draftRevisions.current[draftKey] ?? 0) + 1;
     setDrafts((items) => ({ ...items, [draftKey]: value }));
     setMentionCaret(caret);
-    setMentionOpen(!dshActive && !!mentionQuery(value, caret));
+    setMentionOpen(!!composerMentionQuery(value, caret));
     setMentionIndex(0);
   }
   function chooseMention(item: Mention) {
-    const found = mentionQuery(draft, mentionCaret);
+    const found = composerMentionQuery(draft, mentionCaret);
     if (!found) return;
     const before = draft.slice(0, found.start), after = draft.slice(mentionCaret);
-    const token = '@' + item.name;
+    const token = (dshActive?'/':'@') + item.name;
     const caret = before.length + token.length + 1;
     updateMentionDraft(before + token + ' ' + after, caret);
-    setChosenMentions((old) => ({ ...old, [mentionSelectionKey]: [...(old[mentionSelectionKey] ?? [])
+    if(!dshActive)setChosenMentions((old) => ({ ...old, [mentionSelectionKey]: [...(old[mentionSelectionKey] ?? [])
       .filter((entry) => entry.name !== item.name), item] }));
     setMentionOpen(false);
     composeRef.current?.focus();
@@ -1874,6 +1889,9 @@ export default function DesktopApp() {
           initialReminder={reminderTarget ?? undefined}
           projects={projects}
           models={live.models}
+          dshModels={live.dsh.models}
+          dshStatus={live.dsh.status}
+          enableDsh={live.enableDsh}
           status={live.status}
           request={live.request}
           onOpenThread={(targetHost, threadId) => {
@@ -1996,7 +2014,7 @@ export default function DesktopApp() {
                   itemId={message.id.slice(message.id.indexOf(':') + 1)}
                   readAssistantImage={live.readAssistantImage} onOpenImage={setImageViewer}
                   onOpenFile={(path, linkIndex) => openAssistantFile(
-                    path, linkIndex, message.id.slice(message.id.indexOf(':') + 1))}
+                    path, linkIndex, dshActive?message.id:message.id.slice(message.id.indexOf(':') + 1))}
 
                   displayPath={(path) => pathForViewer(path, active.hostId, viewerHost, pathHosts)}
                   imageReady={message.complete !== false}
@@ -2078,7 +2096,7 @@ export default function DesktopApp() {
               </div>
             </div>}
             <div className="composer-box">
-              {!dshActive && mentionOpen && activeMention && <div className="mention-popover" role="listbox"
+              {mentionOpen && activeMention && <div className="mention-popover" role="listbox"
                 aria-label="Skills、Apps 和 Plugins">
                 {mentionGroups.map((group) => <div className="mention-group" role="group"
                   aria-label={group.label} key={group.kind}>
@@ -2120,7 +2138,7 @@ export default function DesktopApp() {
                 onClick={(e) => {
                   const caret = e.currentTarget.selectionStart;
                   setMentionCaret(caret);
-                  setMentionOpen(!dshActive && !!mentionQuery(draft, caret));
+                  setMentionOpen(!!composerMentionQuery(draft, caret));
                 }} onKeyDown={handleEnter}/>
               {hasDraftAttachments && !dshActive && !readyAttachments && <div className="image-upload-progress" role="status">
                 {!connected ? '等待连接目标电脑' : preparingFailed ? '附件上传失败' :

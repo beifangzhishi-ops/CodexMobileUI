@@ -4,6 +4,9 @@ import { join, isAbsolute } from 'node:path';
 import { WebSocket } from 'ws';
 import { readDshRules, writeDshRules, settingMutationAllowed } from './dshSettings.mjs';
 import { manageDshPlugins, validPluginManagement } from './pluginManagement.mjs';
+import { resolveUserTextDetailed, validatePathHosts } from './pathResolver.mjs';
+import { readDshPublicationText } from './dshPublication.mjs';
+import { scheduledDshSessions } from './dshScheduler.mjs';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const ident = value => typeof value === 'string' && ID.test(value);
@@ -16,7 +19,7 @@ const data = (value, max) => typeof value === 'string' && value.length > 0 && va
 const imgTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const request = value => ({ request: value });
 const session = sessionId => request({ sessionId });
-const known = new Set(['list', 'models', 'permissions', 'settings', 'setting', 'rulesRead', 'rulesWrite', 'pluginManage', 'create',
+const known = new Set(['list', 'models', 'permissions', 'settings', 'setting', 'rulesRead', 'rulesWrite', 'patchRead', 'patchWrite', 'pluginManage', 'pathResolve', 'publication', 'create',
   'follow', 'unfollow', 'page', 'prompt', 'upload', 'rename', 'archive', 'cancel',
   'model', 'permission', 'plan', 'compact', 'fork', 'queue', 'goal', 'search', 'approval', 'skills', 'attachment',
   'childFollow', 'childPage', 'childUnfollow', 'questionAnswer', 'questionContinue']);
@@ -42,11 +45,13 @@ export function validDshRequest(message) {
       !exact(message, ['id','method','params']) || !obj(message.params)) return false;
   const p = message.params;
   switch (message.method) {
-    case 'list': case 'models': case 'permissions': case 'settings': case 'rulesRead':
+    case 'list': case 'models': case 'permissions': case 'settings': case 'rulesRead': case 'patchRead':
       return exact(p, []);
     case 'pluginManage': return validPluginManagement(p,'dsh');
+    case 'publication': return exact(p,['sessionId','itemId','linkIndex'])&&/^session-[a-f0-9-]{36}$/i.test(p.sessionId??'')&&bounded(p.itemId,200)&&integer(p.linkIndex,0,19);
+    case 'pathResolve': return exact(p,['text','hosts'])&&bounded(p.text,12000)&&obj(p.hosts)&&JSON.stringify(p.hosts).length<=4096&&(()=>{try{validatePathHosts(p.hosts);return true;}catch{return false;}})();
     case 'setting': return exact(p,['ns','path','value','revision']) && bounded(p.ns,128) && Array.isArray(p.path) && p.path.length<=8 && p.path.every(k=>bounded(k,128)) && Number.isSafeInteger(p.revision) && (typeof p.value==='string'&&p.value.length<=4096||typeof p.value==='boolean'||typeof p.value==='number'&&Number.isFinite(p.value));
-    case 'rulesWrite': return exact(p,['text','revision']) && typeof p.text==='string' && Buffer.byteLength(p.text)<=131072 && !p.text.includes('\0') && typeof p.revision==='string' && /^(missing|sha256:[a-f0-9]{64})$/.test(p.revision);
+    case 'rulesWrite': case 'patchWrite': return exact(p,['text','revision']) && typeof p.text==='string' && Buffer.byteLength(p.text)<=131072 && !p.text.includes('\0') && typeof p.revision==='string' && /^(missing|sha256:[a-f0-9]{64})$/.test(p.revision);
     case 'create':
       return exact(p, ['projectId']) && (p.projectId === null || ident(p.projectId));
     case 'follow': case 'unfollow': case 'cancel': case 'compact': case 'skills':
@@ -111,8 +116,8 @@ export class DshAgentConnection {
   #eventCancel = null;
   #controlCancel = null;
   #questionClaims = new Map();
-  constructor(peer, { send, resolveProject, home }) {
-    this.peer = peer; this.send = send; this.resolveProject = resolveProject; this.home = home;
+  constructor(peer, { send, resolveProject, home, hostId, publishVerified }) {
+    this.peer = peer; this.send = send; this.resolveProject = resolveProject; this.home = home; this.hostId=hostId;this.publishVerified=publishVerified;
   }
   async start() {
     this.#eventReady = new Promise((resolve, reject) => {
@@ -175,6 +180,7 @@ export class DshAgentConnection {
   }
   async dispatch(method, p) {
     const peer = this.peer;
+    if(scheduledDshSessions.has(p.sessionId)&&['prompt','model','permission','plan','compact','goal','queue','archive'].includes(method))throw Error('DSH_SESSION_BUSY');
     switch (method) {
       case 'list': {
         const [sessions, workspaces] = await Promise.all([
@@ -192,7 +198,15 @@ export class DshAgentConnection {
       }
       case 'rulesRead': return readDshRules(this.home);
       case 'rulesWrite': return writeDshRules(this.home,p);
+      case 'patchRead': return readDshRules(this.home,'profilePatch');
+      case 'patchWrite': return writeDshRules(this.home,p,'profilePatch');
       case 'pluginManage': return manageDshPlugins(peer,p);
+      case 'publication': {
+        if(!this.publishVerified)throw Error('PUBLICATION_UNAVAILABLE');
+        const text=await readDshPublicationText(peer,p.sessionId,p.itemId);
+        return this.publishVerified({threadId:p.sessionId,itemId:p.itemId,linkIndex:p.linkIndex,text});
+      }
+      case 'pathResolve': return resolveUserTextDetailed(p.text,this.hostId,validatePathHosts(p.hosts));
       case 'create': {
         let cwd;
         if (p.projectId === null) {
@@ -317,14 +331,14 @@ export class DshAgentConnection {
   }
 }
 
-export async function attachDshBrowser(browser, host, resolveProject) {
+export async function attachDshBrowser(browser, host, resolveProject, hostId, publishVerified) {
   let connection;
   const safeSend = value => { if (browser.readyState === WebSocket.OPEN) browser.send(JSON.stringify(value)); };
   const close = () => connection?.close();
   browser.once('close', close);
   try {
     const peer = await host.connect();
-    connection = new DshAgentConnection(peer, { send: safeSend, resolveProject, home: host.home });
+    connection = new DshAgentConnection(peer, { send: safeSend, resolveProject, home: host.home, hostId, publishVerified });
     if (browser.readyState !== WebSocket.OPEN) return close();
     peer.socket.once('close', () => browser.close(1011, 'DSH disconnected'));
     await connection.start();

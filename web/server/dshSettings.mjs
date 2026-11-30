@@ -7,10 +7,20 @@ const forbidden = new Set(['__proto__','constructor','prototype']);
 const record = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const scalar = v => typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.length <= 4096 && !v.includes('\0'));
 
-export async function readDshRules(home) {
+async function configDirectory(home,kind){
+  let dir=home;
+  for(const part of kind==='profilePatch'?['profiles','web']:[]){
+    const current=await lstat(dir);if(!current.isDirectory()||current.isSymbolicLink())throw Error('DSH_RULES_DIRECTORY');
+    dir=join(dir,part);
+  }
+  return dir;
+}
+export async function readDshRules(home,kind='globalRules') {
+  home=await configDirectory(home,kind);
   const dir = await lstat(home);
   if (!dir.isDirectory() || dir.isSymbolicLink()) throw Error('DSH_RULES_DIRECTORY');
-  const path = join(await realpath(home), 'AGENTS.md');
+  const filename=kind==='profilePatch'?'cordis.patch.yml':'AGENTS.md';
+  const path = join(await realpath(home),filename);
   let file;
   try { file = await lstat(path); }
   catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -18,27 +28,27 @@ export async function readDshRules(home) {
   const bytes = file ? await readFile(path) : Buffer.alloc(0);
   if (bytes.length > limit) throw Error('DSH_RULES_LIMIT');
   const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  return { kind:'globalRules', filename:'AGENTS.md', path, text, exists:!!file,
+  return { kind, filename, path, text, exists:!!file,
     revision:file?'sha256:'+createHash('sha256').update(bytes).digest('hex'):'missing' };
 }
-export async function writeDshRules(home,{text,revision}) {
+export async function writeDshRules(home,{text,revision},kind='globalRules') {
   if (typeof text !== 'string' || text.includes('\0') || Buffer.byteLength(text)>limit ||
     typeof revision !== 'string' || !/^(missing|sha256:[a-f0-9]{64})$/.test(revision)) throw Error('DSH_RULES_INPUT');
   const before = locks.get(home) ?? Promise.resolve();
   let release; const next=new Promise(r=>release=r); locks.set(home,next);
   await before;
   try {
-    const current=await readDshRules(home);
+    const current=await readDshRules(home,kind);
     if(current.revision!==revision)throw Error('DSH_RULES_CONFLICT');
     const temp=current.path+'.mobile-'+randomUUID()+'.tmp';
     try {
       const file=await open(temp,'wx',0o600);
       try{await file.writeFile(text,'utf8');await file.sync();}finally{await file.close();}
-      const latest=await readDshRules(home);
+      const latest=await readDshRules(home,kind);
       if(latest.path!==current.path||latest.revision!==revision)throw Error('DSH_RULES_CONFLICT');
       await rename(temp,current.path);
     } finally { await unlink(temp).catch(()=>{}); }
-    return readDshRules(home);
+    return readDshRules(home,kind);
   } finally { release(); if(locks.get(home)===next)locks.delete(home); }
 }
 

@@ -116,7 +116,7 @@ export function createGateway(config: Config) {
   }
   const quotaGuard = config.privatePort === undefined ? null
     : new QuotaGuardService(dirname(config.stateFile), config.upstream, quotaHostId);
-  const scheduler = new SchedulerService(config.stateFile, config.upstream, quotaGuard);
+  const scheduler = new SchedulerService(config.stateFile, config.upstream, quotaGuard, config.privatePort===48889?(quotaHostId==='noha'?4191:4190):null);
   const reminderTokenFile = resolve(dirname(config.stateFile), 'reminder-feed-token');
   // Never route this listener through Funnel: membership in the Tailnet is its
   // entire access boundary. It does not serve OAuth or public Gateway routes.
@@ -152,6 +152,24 @@ export function createGateway(config: Config) {
         res.writeHead(503, headers).end();
       }
       return;
+    }
+    if(req.method==='POST'&&req.url==='/internal/dsh-publication'){
+      const header=req.headers.authorization??'';
+      let allowed=false;
+      if(req.socket.remoteAddress==='127.0.0.1'&&req.headers.host==='127.0.0.1:48889'&&!req.headers.origin&&/^Bearer [a-f0-9]{64}$/.test(header)){
+        try{const token=readFileSync(reminderTokenFile,'utf8').trim();allowed=/^[a-f0-9]{64}$/.test(token)&&timingSafeEqual(Buffer.from(header),Buffer.from('Bearer '+token));}catch{}
+      }
+      if(!allowed){res.writeHead(403).end();return;}
+      void (async()=>{
+        try{
+          const parts:Buffer[]=[];let size=0;
+          for await(const chunk of req){size+=chunk.length;if(size>1100000)throw Error('INVALID_PARAMS');parts.push(chunk);}
+          const p=JSON.parse(Buffer.concat(parts).toString('utf8'));
+          if(!p||Object.keys(p).sort().join(',')!=='itemId,linkIndex,text,threadId'||typeof p.threadId!=='string'||!/^session-[a-f0-9-]{36}$/i.test(p.threadId)||typeof p.itemId!=='string'||p.itemId.length>200||!p.itemId||typeof p.text!=='string'||p.text.length>262144||!Number.isSafeInteger(p.linkIndex)||p.linkIndex<0||p.linkIndex>=20)throw Error('INVALID_PARAMS');
+          const result=await publications.publishVerifiedText(p.threadId,p.itemId,p.linkIndex,p.text);
+          res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result));
+        }catch{res.writeHead(400).end();}
+      })();return;
     }
     if (req.method === 'GET' && req.url === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });

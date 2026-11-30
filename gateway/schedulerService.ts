@@ -1,7 +1,8 @@
 import { resolve, dirname } from 'node:path';
 import { SchedulerStore, type Task } from './scheduler.js';
 import { executeScheduledTask, SchedulerNativeClient } from './schedulerRunner.js';
-import { inspectGitProject } from './schedulerWorktree.js';
+import { inspectGitProject, ensureTaskWorktree } from './schedulerWorktree.js';
+import { callDshScheduler } from './dshSchedulerClient.js';
 import type { QuotaGuardGate } from './quotaGuardState.js';
 
 type Params = Record<string, unknown>;
@@ -17,7 +18,8 @@ export class SchedulerService {
   private closed = false;
 
   constructor(private readonly stateFile: string, private readonly upstream: string,
-    private readonly quotaGuard: QuotaGuardGate | null = null) {
+    private readonly quotaGuard: QuotaGuardGate | null = null,
+    private readonly dshPort: 4190|4191|null = null) {
     this.store = new SchedulerStore(resolve(dirname(stateFile), 'scheduler.sqlite'));
   }
 
@@ -40,7 +42,7 @@ export class SchedulerService {
     const now = new Date();
     for (const task of this.store.list()) {
       if (task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= now.getTime()) {
-        const admission = task.modelMode === 'none' ? undefined : this.quotaGuard?.admission(now.getTime());
+        const admission = task.modelMode === 'none' || task.backend === 'dsh' ? undefined : this.quotaGuard?.admission(now.getTime());
         if (admission && !admission.allowed) {
           this.store.skipGuardedOccurrence(task.id, admission.reason ?? 'QUOTA_GUARD_BLOCKED', now);
         } else if (!this.busy.has(task.id)) this.launch(task.id, 'scheduled');
@@ -53,23 +55,25 @@ export class SchedulerService {
     if (this.closed || this.busy.has(id)) throw new Error('TASK_BUSY');
     const task = this.store.get(id);
     if (!task) throw new Error('TASK_NOT_FOUND');
-    const admission = task.modelMode === 'none' ? undefined : this.quotaGuard?.admission();
+    const admission = task.modelMode === 'none' || task.backend === 'dsh' ? undefined : this.quotaGuard?.admission();
     if (admission && !admission.allowed) {
       throw new Error(admission.reason ?? 'QUOTA_GUARD_BLOCKED');
     }
     const run = this.store.beginRun(id, trigger);
     if (run.reminder) return run;
     this.busy.add(id);
-    void executeScheduledTask(task, this.upstream, {
-      onThread: (threadId) => {
+    const callbacks = {
+      onThread: (threadId: string) => {
         if (this.closed) return;
         this.store.assignThread(run.id, threadId);
         this.store.updateResumeThread(id, threadId);
       },
-      onTurn: (threadId, turnId) => {
+      onTurn: (threadId: string, turnId: string) => {
         if (!this.closed) this.store.assignThread(run.id, threadId, turnId);
       },
-    }, dirname(this.stateFile), this.quotaGuard).then(() => {
+    };
+    const execution=task.backend==='dsh'?this.runDsh(task,callbacks):executeScheduledTask(task,this.upstream,callbacks,dirname(this.stateFile),this.quotaGuard);
+    void execution.then(() => {
       if (!this.closed) this.store.finishRun(run.id, 'completed', null);
     }).catch((error: unknown) => {
       if (this.closed) return;
@@ -80,7 +84,30 @@ export class SchedulerService {
     return run;
   }
 
+  private async dshCwd(task:Task,run:boolean):Promise<string>{
+    const client=new SchedulerNativeClient(this.upstream);
+    try{
+      await client.connect();
+      const result=await client.request('project/read',{projectId:task.projectId});
+      const project=(result.project??result) as Params;
+      if(!object(project)||project.id!==task.projectId||!Array.isArray(project.roots)||!project.roots.length)throw Error('PROJECT_NOT_FOUND');
+      const root=project.roots[0];const path=typeof root==='string'?root:object(root)?root.path:null;
+      if(typeof path!=='string')throw Error('PROJECT_ROOT_INVALID');
+      if(task.workspaceMode!=='worktree')return path;
+      if(run)return ensureTaskWorktree(path,task.id,dirname(this.stateFile));
+      const git=await inspectGitProject(path);
+      return task.threadId?resolve(dirname(this.stateFile),'automation-worktrees',task.id,git.relativeProject):path;
+    }finally{client.close();}
+  }
+  private async runDsh(task:Task,callbacks:Parameters<typeof executeScheduledTask>[2]):Promise<void>{
+    if(!this.dshPort)throw Error('DSH_SCHEDULE_UNAVAILABLE');
+    await callDshScheduler(this.dshPort,dirname(this.stateFile),task,await this.dshCwd(task,true),'run',callbacks);
+  }
   private async checkNativeSelection(task: Task): Promise<void> {
+    if(task.backend==='dsh'){
+      if(!this.dshPort)throw Error('DSH_SCHEDULE_UNAVAILABLE');
+      await callDshScheduler(this.dshPort,dirname(this.stateFile),task,await this.dshCwd(task,false),'check');return;
+    }
     const client = new SchedulerNativeClient(this.upstream);
     try {
       await client.connect();

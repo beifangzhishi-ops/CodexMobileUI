@@ -7,10 +7,10 @@ import { MOBILE_VIEWER, type ViewerDevice } from './viewerDevice';
 import { DshSettingsEditor } from './DshSettingsEditor';
 import { PluginManager } from './PluginManager';
 
-type Kind = 'globalRules' | 'projectRules' | 'config' | 'plugins';
+type Kind = 'globalRules' | 'projectRules' | 'config' | 'plugins' | 'profilePatch';
 type Snapshot = {
   kind: Kind;
-  filename: 'AGENTS.md' | 'AGENTS.override.md' | 'config.toml';
+  filename: 'AGENTS.md' | 'AGENTS.override.md' | 'config.toml' | 'cordis.patch.yml';
   path: string;
   text: string;
   revision: string;
@@ -42,8 +42,8 @@ type Props = {
 function snapshot(value: unknown): Snapshot {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('INVALID_SNAPSHOT');
   const data = value as Partial<Snapshot>;
-  if (!['config', 'globalRules', 'projectRules'].includes(data.kind ?? '') ||
-      !['AGENTS.md','AGENTS.override.md','config.toml'].includes(data.filename ?? '') ||
+  if (!['config', 'globalRules', 'projectRules','profilePatch'].includes(data.kind ?? '') ||
+      !['AGENTS.md','AGENTS.override.md','config.toml','cordis.patch.yml'].includes(data.filename ?? '') ||
       typeof data.path !== 'string' || typeof data.text !== 'string' ||
       typeof data.revision !== 'string' || typeof data.exists !== 'boolean') {
     throw Error('INVALID_SNAPSHOT');
@@ -84,7 +84,8 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
   const [kind, setKind] = useState<Kind>(initialProjectId ? 'projectRules' : 'globalRules');
   const dshNative=backend==='dsh'&&kind==='config';
   const pluginMode=kind==='plugins';
-  const dshRules=backend==='dsh'&&kind==='globalRules';
+  const dshRules=backend==='dsh'&&(kind==='globalRules'||kind==='profilePatch');
+  const patchMode=backend==='dsh'&&kind==='profilePatch';
   const dshOnline=dshStatus[host]==='online';
   const [projectId, setProjectId] = useState(initialProjectId ?? '');
   const [source, setSource] = useState<Snapshot | null>(null);
@@ -125,7 +126,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
     if (dirty && !discard && !askDiscard()) return;
     setLoading(true); setError('');
     try {
-      const value = snapshot(dshRules?await dshRequest(host,'rulesRead'):await request(host, 'web/hostFile', {
+      const value = snapshot(dshRules?await dshRequest(host,patchMode?'patchRead':'rulesRead'):await request(host, 'web/hostFile', {
         method: 'workspace/hostFileRead', params: selection,
       }));
       setSource(value); setDraft(value.text);
@@ -137,7 +138,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
     let active = true;
     if (!fileAllowed || pluginMode || dshNative || (dshRules&&!dshOnline)) {setLoading(false);return;}
     setLoading(true); setError('');
-    void (dshRules?dshRequest(host,'rulesRead'):request(host, 'web/hostFile', {
+    void (dshRules?dshRequest(host,patchMode?'patchRead':'rulesRead'):request(host, 'web/hostFile', {
       method: 'workspace/hostFileRead', params: selection,
     })).then((value) => {
       if (!active) return;
@@ -152,7 +153,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
     setBusy(true); setError('');
     const text = draft;
     try {
-      const next = snapshot(dshRules?await dshRequest(host,'rulesWrite',{text,revision:source.revision}):await request(host, 'web/hostFile', {
+      const next = snapshot(dshRules?await dshRequest(host,patchMode?'patchWrite':'rulesWrite',{text,revision:source.revision}):await request(host, 'web/hostFile', {
         method: 'workspace/hostFileWrite', params: {
           ...selection, text, revision: source.revision, filename: source.filename,
         },
@@ -232,12 +233,13 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
         onChange={(event) => changeTarget(event.target.value as HostId, kind, '')}>
         {hosts.map((id) => <option key={id} value={id}>{id}</option>)}
       </select></label>
-      <label>Agent<select value={backend} disabled={busy||loading||pluginBusy} onChange={e=>{if(!askDiscard())return;const value=e.target.value as 'codex'|'dsh';if(value==='dsh')enableDsh();setBackend(value);setDshDirty(false);setSource(null);setDraft('');setError('');}}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
+      <label>Agent<select value={backend} disabled={busy||loading||pluginBusy} onChange={e=>{if(!askDiscard())return;const value=e.target.value as 'codex'|'dsh';if(value==='dsh')enableDsh();setBackend(value);if(value==='codex'&&kind==='profilePatch')setKind('config');setDshDirty(false);setSource(null);setDraft('');setError('');}}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
       <label>文件<select value={kind} disabled={loading || busy || pluginBusy}
         onChange={(event) => changeTarget(host, event.target.value as Kind, projectId)}>
         <option value="globalRules">全局 AGENTS.md</option>
         <option value="plugins">插件管理</option>
         <option value="config">{backend==='dsh'?'DSH Settings':'config.toml'}</option>
+        {backend==='dsh'&&<option value="profilePatch">cordis.patch.yml (YAML)</option>}
         <option value="projectRules">项目 AGENTS.md</option>
       </select></label>
       {kind === 'projectRules' && <label>项目<select value={projectId} disabled={loading || busy || pluginBusy}
@@ -250,6 +252,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
       <div className="shared-settings-path" title={source?.path ?? ''}>
         {source ? source.path + (source.exists ? '' : '（尚未创建）') : '等待读取电脑文件'}
       </div>
+      {patchMode&&<p role="status">高级 YAML 配置由 DSH 原生内核加载，请勿在此写入登录凭据。保存后需核对内核状态。</p>}
       <textarea aria-label="电脑文件内容" value={draft} disabled={!source || loading || busy}
         onChange={(event) => setDraft(event.target.value)} spellCheck={false} rows={11}/>
       {error && <p role="alert">{error}</p>}

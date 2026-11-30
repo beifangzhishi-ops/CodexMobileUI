@@ -26,6 +26,7 @@ import { DshHost } from './dshHost.mjs';
 import { DshCompletionMonitor } from './dshCompletionMonitor.mjs';
 import { attachDshBrowser, relayDshPeer } from './dshBridge.mjs';
 import { manageCodexPlugins, validPluginManagement } from './pluginManagement.mjs';
+import { executeDshScheduled, validDshScheduledInput } from './dshScheduler.mjs';
 
 // This file is copied unchanged to noha's host-only bundle for agent mode.
 // Neither endpoint ever listens on a non-loopback interface.
@@ -156,7 +157,7 @@ async function requestLocalGateway(method, params) {
       if (error) rejectPromise(error);
       else resolvePromise(result);
     };
-    const timer = setTimeout(() => finish(Error('GATEWAY_TIMEOUT')), 45000);
+    const timer = setTimeout(() => finish(Error('GATEWAY_TIMEOUT')), ['automation/create','automation/update'].includes(method)?180000:45000);
     ws.on('open', () => ws.send(JSON.stringify({ type: 'connect' })));
     ws.on('message', (frame, binary) => {
       if (binary) return;
@@ -388,6 +389,13 @@ async function readLocalReminderEvents(after) {
   return readReminderEvents(new URL('http://127.0.0.1:48889/internal/reminder-events'), token, after);
 }
 
+async function publishDshVerified(payload){
+  const token=readFileSync(resolve('.state/reminder-feed-token'),'utf8').trim();
+  if(!/^[a-f0-9]{64}$/.test(token))throw Error('PUBLICATION_UNAVAILABLE');
+  const response=await fetch('http://127.0.0.1:48889/internal/dsh-publication',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(120000),redirect:'error'});
+  if(!response.ok)throw Error('PUBLICATION_UNAVAILABLE');
+  return response.json();
+}
 function reject(socket, code = 403) {
   socket.end('HTTP/1.1 ' + code + ' Forbidden\r\nConnection: close\r\n\r\n');
 }
@@ -398,6 +406,35 @@ const server = http.createServer((req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.url === '/healthz' && req.socket.remoteAddress === '127.0.0.1') {
     res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return;
+  }
+  if(req.url==='/internal/dsh-schedule'&&req.method==='POST'){
+    const header=req.headers.authorization??'';
+    let authorized=false;
+    if(req.socket.remoteAddress==='127.0.0.1'&&req.headers.host==='127.0.0.1:'+port&&!req.headers.origin&&/^Bearer [a-f0-9]{64}$/.test(header)){
+      try{const token=readFileSync(resolve('.state/reminder-feed-token'),'utf8').trim();authorized=/^[a-f0-9]{64}$/.test(token)&&timingSafeEqual(Buffer.from(header),Buffer.from('Bearer '+token));}catch{}
+    }
+    if(!authorized){res.writeHead(403).end();return;}
+    void (async()=>{
+      const abort=new AbortController();
+      res.once('close',()=>abort.abort());
+      try{
+        const chunks=[];let bytes=0;
+        for await(const chunk of req){bytes+=chunk.length;if(bytes>65536)throw Error('INVALID_TASK');chunks.push(chunk);}
+        const task=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if(!validDshScheduledInput(task))throw Error('INVALID_TASK');
+        res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store'});
+        res.flushHeaders();
+        const emit=event=>{if(!abort.signal.aborted)res.write(JSON.stringify(event)+'\n');};
+        await executeDshScheduled(enableDshHost(),task,emit,abort.signal);
+        emit({type:'done'});
+      }catch(error){
+        if(!abort.signal.aborted){
+          if(!res.headersSent)res.writeHead(400,{'Content-Type':'application/x-ndjson'});
+          res.write(JSON.stringify({type:'error',reason:/^[A-Z_]+$/.test(error?.message)?error.message:'DSH_SCHEDULE_UNCONFIRMED'})+'\n');
+        }
+      }finally{if(!res.destroyed)res.end();}
+    })();
+    return;
   }
   const reminderRequest = !coordinator && req.method === 'GET' &&
     /^\/internal\/reminder-events\?after=(0|[1-9]\d{0,15})$/.exec(req.url ?? '');
@@ -1305,7 +1342,7 @@ server.on('upgrade', (req, socket, head) => {
         peerUrl.pathname = '/peer/dsh';
         relayDshPeer(client, peerUrl.href, host.credential);
       } else {
-        try { void attachDshBrowser(client, enableDshHost(), dshProjectRoot); }
+        try { void attachDshBrowser(client, enableDshHost(), dshProjectRoot, localHostId, publishDshVerified); }
         catch { client.close(1011, 'DSH unavailable'); }
       }
       return;

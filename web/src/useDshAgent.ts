@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Host, HostId, Conversation } from './types';
 import type { NativeProject, NativeModel, NativePermission } from './nativeProtocol';
 import { obj } from './nativeProtocol';
+import { hasAbsolutePaths } from './pathHosts';
 import { dshConversations, dshModels, dshSnapshot, dshFrame, dshHistory, dshProjectionModel, dshModelSelection, dshContext, dshQueue, dshGoal, type DshJournal } from './dshProtocol';
 import type { PermissionMode, SendOptions } from './useLiveCodex';
 
@@ -170,7 +171,14 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
   const send=async(host:HostId,id:string|null,projectId:string|null,value:string,options:SendOptions)=>{
     if(options.mentions?.length)throw Error('DSH_MENTIONS_UNSUPPORTED');
     const images=options.images??[],docs=options.documents??[];
-    const message=value.trim();
+    let message=value.trim();
+    if(hasAbsolutePaths(message)){
+      if(!options.pathHosts)throw Error('PATH_HOSTS_UNAVAILABLE');
+      const result=obj(await request(host,'pathResolve',{text:message,hosts:options.pathHosts},30000));
+      if(typeof result.text!=='string')throw Error('PATH_RESOLVE_UNCONFIRMED');
+      if(Array.isArray(result.ambiguities)&&result.ambiguities.length)throw Error('PATH_AMBIGUOUS');
+      message=result.text;
+    }
     if((!message&&!images.length&&!docs.length&&!options.goal)||message.length>12000||images.length+docs.length>4)throw Error('DSH_MESSAGE_INVALID');
     if(images.some(f=>f.size<1||f.size>4*1024*1024||!['image/png','image/jpeg','image/webp','image/gif'].includes(f.type))||docs.some(f=>f.size<1||f.size>8*1024*1024)||images.reduce((sum,f)=>sum+Math.ceil(f.size/3)*4,0)>12*1024*1024)throw Error('DSH_ATTACHMENT_LIMIT');
     if(options.signal?.aborted)throw Error('UPLOAD_CANCELLED');

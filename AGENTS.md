@@ -25,6 +25,13 @@
 - Android `src/storage/database.ts` keeps only the private coordinator and discovered hosts; it must preserve the existing SQLite database and the `mobile_network` row across upgrades. All chat and navigation state comes from `web/src/`. No Android Gateway OAuth is needed over the approved private Tailnet.
 - The owner needs Codex Desktop for work throughout development. Never stop or restart Desktop or other clients for MobileUI tests. Do not migrate old history, project metadata or credentials without explicit owner approval.
 
+## DSH integration
+
+- DSH uses its own MobileUI-owned DshHome and agents directory and verified installed DeepSeek Harness Desktop runtime snapshot; never copy account credentials, mutate official Desktop homes, or start the Desktop UI. Bind native Web Host to loopback and keep its token private.
+- Preserve backend and host identity throughout chat, file publication, notifications, settings and tasks. DSH projects use the verified first directory; tasks reuse the existing Gateway task store and explicit backend dispatch. DSH has no Codex quota or permanent-delete controls.
+- Use native DSH input parts and Skill syntax. Only durable native assistant text can authorize explicit file links. YAML editing is limited to the dedicated profile patch with revision checks. No MobileUI login or credential editor.
+- Validate actual native turns and physical browser/Android behavior before release; protocol-only probes are not inference acceptance.
+
 ## Source and protocol rules
 
 - Cross-host path mapping uses the per-host C-drive SMB share IP + name, stored

@@ -73,7 +73,9 @@ test('one React UI owns conversations on browser, Android and future desktop', (
   assert.match(app, /originWhitelist=\{\[origin\]\}/);
   assert.match(app, /onShouldStartLoadWithRequest=\{allowNavigation\}/);
   assert.doesNotMatch(app, /<ChatView|<ChatSidebar|<AccountScreen|useCodexSession/);
-  assert.match(webApp, /const live = useLiveCodex\(\)/);
+  assert.match(webApp, /const live = useLiveAgents\(\)/);
+  assert.match(read('web/src/useLiveAgents.ts'), /useLiveCodex\(\)/);
+  assert.match(read('web/src/useLiveAgents.ts'), /useDshAgent\(/);
   assert.match(webApp, /<MessageMarkdown/);
   assert.match(webApp, /className=\{'sidebar-rail'/);
   assert.match(uiStyle, /@media \(max-width: 800px\)/);
