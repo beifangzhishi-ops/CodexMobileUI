@@ -388,6 +388,11 @@ button:hover { transition: background-color 100ms; }
 .native-queue button { flex: none; color: #dda497; font-size: 11px; padding: 6px 9px; border-radius: 7px; }
 .native-queue button:hover { background: var(--selected); }
 .thinking-row { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--muted); padding: 7px 6px 20px; }
+.turn-activity-header { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; margin: 0 0 12px; padding: 5px 4px; border: 0; background: transparent; color: var(--muted); font-size: 13px; text-align: left; cursor: pointer; }
+.turn-activity-header:hover { color: inherit; }
+.turn-activity-header svg { flex-shrink: 0; transition: transform 120ms ease; }
+.turn-activity-header svg.expanded { transform: rotate(90deg); }
+.turn-activity-label { cursor: default; }
 .activity-spinner { width: 14px; height: 14px; border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%; display: inline-block; flex: none; animation: spin 1600ms linear infinite; will-change: transform; }
 .native-activity { margin: 2px 0 11px; }
 .activity-error { margin-left: auto; color: var(--dim); font-size: 11px; font-weight: 400; }

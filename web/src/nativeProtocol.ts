@@ -191,6 +191,7 @@ function messageFromItem(item: Obj, turnId: string, ordinal: number, startedAtMs
   if (!content && !images.length && !displayed.files.length) return null;
   return { id: turnId + ':' + (text(item.id) || 'item-' + ordinal), turnId, ordinal,
     role: item.type === 'userMessage' ? 'user' : 'assistant', content,
+    ...(item.type === 'agentMessage' && (item.phase === 'commentary' || item.phase === 'final_answer') ? { phase: item.phase } : {}),
     ...(images.length ? { images } : {}),
     ...(displayed.files.length ? { files: displayed.files.map((f) => ({ ...f, itemId })) } : {}),
     timestampMs: unixMs(item.type === 'userMessage' ? item.startedAtMs ?? startedAtMs : item.completedAtMs ?? completedAtMs ?? startedAtMs),
@@ -289,7 +290,9 @@ export function parseSnapshot(raw: unknown, expectedThreadId: string): Snapshot 
       const item = obj(rawItem), finished = !['inProgress','in_progress','running'].includes(text(item.status));
       const message = messageFromItem(item, turnId, turnIndex * 100_000 + index, started, completed) ??
         activityFromItem(item, turnId, turnIndex * 100_000 + index, finished);
-      if (message) messages.push({ ...message, turnStatus: text(turn.status) });
+      if (message) messages.push({ ...message, turnStatus: text(turn.status),
+        ...(started !== undefined ? { turnStartedAtMs: started } : {}),
+        ...(completed !== undefined ? { turnCompletedAtMs: completed } : {}) });
     }
     if (turn.status === 'failed') {
       messages.push({ ...turnError(turnId, turn.error, turnIndex * 100_000 + turn.items.length), turnStatus: 'failed' });
@@ -352,8 +355,11 @@ export function applyNotice(previous: readonly Message[], notice: NativeNotice):
   }
   if (notice.method === 'turn/completed' && turnId) {
     const turn = obj(p.turn), status = text(turn.status) || 'completed';
+    const started = unixMs(turn.startedAt), completed = unixMs(turn.completedAt);
     const messages = previous.filter((m) => m.id !== errorId)
-      .map((m) => m.turnId === turnId ? { ...m, complete: true, turnStatus: status } : m);
+      .map((m) => m.turnId === turnId ? { ...m, complete: true, turnStatus: status,
+        ...(started !== undefined ? { turnStartedAtMs: started } : {}),
+        ...(completed !== undefined ? { turnCompletedAtMs: completed } : {}) } : m);
     if (status === 'failed') {
       const liveError = previous.find((m) => m.id === errorId && m.failed);
       const ordinal = nextOrdinal(messages);

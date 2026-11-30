@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, Plus, RefreshCw, Square, X } from 'lucide-react';
 import type { Conversation } from './types';
 import type { useLiveCodex } from './useLiveCodex';
@@ -6,6 +6,8 @@ import type { PathHosts } from './pathHosts';
 import { MessageMarkdown } from './MessageMarkdown';
 import { groupSubAgentActivity, ReasoningActivity, SubAgentActivityFeed } from './ThreadActivity';
 import { useFollowLatest } from './useFollowLatest';
+import { collectTurnActivity } from './turnActivity';
+import { TurnActivityHeader, useTurnActivityExpansion } from './TurnActivityHeader';
 
 type Props = {
   source: Conversation;
@@ -35,6 +37,8 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
   // The native attached-thread read contains its own turns only; inherited
   // context is server-owned and must not be duplicated or heuristically hidden.
   const messages = side?.messages ?? [];
+  const turnActivity = useMemo(() => collectTurnActivity(messages, side?.running ? side.activeTurnId : null), [messages, side?.running, side?.activeTurnId]);
+  const turnExpansion = useTurnActivityExpansion(keyFor(selected));
   const subAgentGroups = useMemo(() => groupSubAgentActivity(messages), [messages]);
   const subAgentRows = useMemo(() => new Map(subAgentGroups.map((group) => [group.childId, group])), [subAgentGroups]);
   const follow = useFollowLatest(selected ? `${hostId}:${sourceId}:${selected}` : null,
@@ -123,18 +127,25 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
       {loading && <p className="side-status">正在读取旁路对话…</p>}
       {!online && <p className="side-status">服务器未连接</p>}
       {!loading && !messages.length && <p className="side-chat-empty">围绕当前对话单独提问，不打断主任务。</p>}
-      {messages.map((message) => {
+      {messages.map((message, index) => {
+        const activity = turnActivity.get(message.turnId ?? '');
+        const expanded = activity ? turnExpansion.expanded(activity) : true;
+        const header = activity && (activity.processIndices[0] ?? (activity.terminal ? activity.finalIndices[0] : undefined)) === index ? <TurnActivityHeader turn={activity}
+          expanded={expanded} onToggle={() => turnExpansion.setExpanded(activity, !expanded)}
+          runningSinceMs={side?.activeTurnId === activity.id ? side?.runningSinceMs : undefined}/> : null;
+        if (activity?.processSet.has(index) && !expanded) return <Fragment key={message.id}>{header}</Fragment>;
+        const renderMessage = () => {
         if (message.activityType === 'subAgentActivity' && message.agentThreadId) {
           const group = subAgentRows.get(message.agentThreadId);
           if (!group || group.first.id !== message.id) return null;
-          return <article key={group.childId} className="side-message side-assistant side-subagent-activity">
+          return <article className="side-message side-assistant side-subagent-activity">
             <SubAgentActivityFeed hostId={hostId} parentId={side?.id ?? sourceId} group={group} online={online}
               readActivity={live.readSubAgentActivity} readHistory={live.readSubAgent}
               onActivityChange={live.reportAgentActivity} subscribeNotices={live.subscribeSubAgentNotices}
               onCollapse={follow.resumeToLatest}/>
           </article>;
         }
-        return <article key={message.id} className={'side-message side-' + message.role}>
+        return <article className={'side-message side-' + message.role}>
         {message.kind === 'reasoning' ? <ReasoningActivity message={message}/> :
           message.kind ? <details className="activity-card native-activity">
             <summary>{message.title || '活动'}<ChevronDown size={15}/></summary>
@@ -146,6 +157,8 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
             <MessageMarkdown text={message.content} hostId={hostId} threadId={side?.id}
               itemId={message.id.slice(message.id.indexOf(':') + 1)} imageReady={message.complete !== false}/>}
       </article>;
+        };
+        return <Fragment key={message.id}>{header}{renderMessage()}</Fragment>;
       })}
       {side?.running && <p className="side-status"><span className="activity-spinner"/>旁路任务运行中</p>}
       </div>

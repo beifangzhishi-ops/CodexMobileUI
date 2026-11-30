@@ -12,6 +12,9 @@ export type Message = {
   content: string;
   turnId?: string;
   turnStatus?: string;
+  turnStartedAtMs?: number;
+  turnCompletedAtMs?: number;
+  phase?: 'commentary' | 'final_answer';
   timestampMs?: number;
   ordinal?: number;
   complete?: boolean;

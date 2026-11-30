@@ -44,6 +44,8 @@ import { useImageLongPress, type MenuPoint } from './useImageLongPress';
 import { documentFileAllowed } from './documentUpload';
 import { useFollowLatest } from './useFollowLatest';
 import { ThinkingIndicator } from './ThinkingIndicator';
+import { collectTurnActivity } from './turnActivity';
+import { TurnActivityHeader, useTurnActivityExpansion } from './TurnActivityHeader';
 import type { PermissionMode, FollowUpMode } from './useLiveCodex';
 import { copyToClipboard, localMessageId } from './browserHelpers';
 import { defaultPathHosts, fetchPathHosts, pathForViewer, savePathHosts, type PathHosts } from './pathHosts';
@@ -347,6 +349,9 @@ export default function DesktopApp() {
   const fileRef = useRef<HTMLInputElement>(null);
   const documentRef = useRef<HTMLInputElement>(null);
   const active = conversations.find((item) => conversationKey(item.hostId, item.id) === activeId) ?? null;
+  const turnActivity = useMemo(() => collectTurnActivity(active?.messages ?? [], active?.running ? active.activeTurnId : null),
+    [active?.messages, active?.running, active?.activeTurnId]);
+  const turnExpansion = useTurnActivityExpansion(activeId ?? '');
   const subAgentGroups = useMemo(() => groupSubAgentActivity(active?.messages ?? []), [active?.messages]);
   const subAgentRows = useMemo(() => new Map(subAgentGroups.map((group) => [group.childId, group])), [subAgentGroups]);
   const browserNotifications = useBrowserNotifications(view === 'chat' && active
@@ -611,22 +616,15 @@ export default function DesktopApp() {
   const turnActions = useMemo(() => {
     const byTurn = new Map<string, { lastIndex: number; terminal: boolean; answerText: string }>();
     const answers = new Map<string, string[]>();
-    active?.messages.forEach((message, index) => {
-      const id = message.turnId;
-      if (!id) return;
-      const entry = byTurn.get(id) ?? { lastIndex: index, terminal: false, answerText: '' };
-      entry.lastIndex = index;
-      if (['completed', 'interrupted', 'failed'].includes(message.turnStatus ?? '')) entry.terminal = true;
-      if (message.role === 'assistant' && !message.kind && message.content) {
-        const parts = answers.get(id) ?? [];
-        parts.push(message.content);
-        answers.set(id, parts);
-      }
-      byTurn.set(id, entry);
-    });
+    for (const [id, turn] of turnActivity) {
+      const lastIndex = turn.finalIndices.at(-1);
+      if (lastIndex === undefined) continue;
+      byTurn.set(id, { lastIndex, terminal: turn.terminal, answerText: '' });
+      answers.set(id, turn.finalIndices.map((index) => active?.messages[index].content ?? ''));
+    }
     for (const [id, entry] of byTurn) entry.answerText = (answers.get(id) ?? []).join('\n\n');
     return byTurn;
-  }, [active?.messages]);
+  }, [active?.messages, turnActivity]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -1639,6 +1637,8 @@ export default function DesktopApp() {
       (current + direction + chatFindMatches.length) % chatFindMatches.length;
     setChatFind({ ...chatFind, current: next });
     const index = chatFindMatches[next];
+    const turn = turnActivity.get(active?.messages[index]?.turnId ?? '');
+    if (turn?.processSet.has(index)) turnExpansion.setExpanded(turn, true);
     requestAnimationFrame(() => {
       scrollerRef.current?.querySelector<HTMLElement>('[data-message-index="' + index + '"]')
         ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1883,17 +1883,25 @@ export default function DesktopApp() {
             <div className="message-scroller" ref={scrollerRef} onScroll={onMessageScroll}>
               <div className="messages-wrap" ref={contentRef}>
             {active.messages.map((message, index) => {
+              const activity = turnActivity.get(message.turnId ?? '');
+              const expanded = activity ? turnExpansion.expanded(activity) : true;
+              const process = activity?.processSet.has(index);
+              const header = activity && (activity.processIndices[0] ?? (activity.terminal ? activity.finalIndices[0] : undefined)) === index ? <TurnActivityHeader turn={activity}
+                expanded={expanded} onToggle={() => turnExpansion.setExpanded(activity, !expanded)}
+                runningSinceMs={active.activeTurnId === activity.id ? active.runningSinceMs : undefined}/> : null;
+              const before = <>{optimisticPositions.get(index)?.map(renderOptimisticSubmission)}{header}</>;
+              if (process && !expanded) return <Fragment key={message.id}>{before}</Fragment>;
               if (message.activityType === 'subAgentActivity' && message.agentThreadId) {
                 const group = subAgentRows.get(message.agentThreadId);
-                if (!group || group.first.id !== message.id) return null;
-                return <article key={group.childId} className="message message-assistant message-command-activity message-subagent-activity"
+                if (!group || group.first.id !== message.id) return <Fragment key={message.id}>{before}</Fragment>;
+                return <Fragment key={message.id}>{before}<article className="message message-assistant message-command-activity message-subagent-activity"
                   data-context-kind="message" data-message-index={index} data-context-host={active.hostId}
                   data-context-id={message.id}>
                   <SubAgentActivityFeed hostId={active.hostId} parentId={active.id} group={group}
                     online={live.status[active.hostId] === 'online'} readActivity={live.readSubAgentActivity}
                     readHistory={live.readSubAgent} onActivityChange={live.reportAgentActivity}
                     subscribeNotices={live.subscribeSubAgentNotices} onCollapse={resumeToLatest}/>
-                </article>;
+                </article></Fragment>;
               }
               const turn = message.turnId ? turnActions.get(message.turnId) : undefined;
               const endOfTurn = Boolean(turn && turn.lastIndex === index);
@@ -1903,7 +1911,7 @@ export default function DesktopApp() {
               const isTool = message.kind === 'tool';
               const logo = findToolLogo(toolLogos[active.hostId] ?? [], message.pluginId, message.appId);
               return <Fragment key={message.id}>
-                {optimisticPositions.get(index)?.map(renderOptimisticSubmission)}
+                {before}
                 <article data-context-kind="message" data-message-index={index}
                 data-context-host={active.hostId} data-context-id={message.id}
                 className={'message message-' + message.role +

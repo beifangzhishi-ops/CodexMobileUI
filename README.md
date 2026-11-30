@@ -13,6 +13,7 @@ native-client and quota-protection limitations.
 
 - Multi-host connection through a private Tailscale network, with native Codex conversations and project management.
 - Streaming messages, tool activity, model selection, permissions, approvals, goals, side chats and context compaction.
+- Completed turns collapse their intermediate activity under a native elapsed-time summary, leaving the final reply visible; the same expandable view is used in main and side chats.
 - File and image attachments, private file previews, inline Visualize components, notifications and quota indicators.
 - Android WebView reuses the shared web interface; Windows users use a browser. The standalone EXE line was retired on 2026-11-27.
 
