@@ -41,3 +41,5 @@ Integrated into main on 2026-11-30.
 - Merged DSH in ab2c27b; Gateway and Web production builds succeeded. Deployed 6v Coordinator and both host Gateways plus the noha Web Agent. Both native Codex App Server processes remained running. Both host health endpoints returned HTTP 200; 6v served the new static bundle and its production DSH WebSocket returned deepseek-flash and deepseek-v4-pro.
 - 6v independent DSH login verified; noha requires its own sign-in. Choose Codex or DSH with the Agent button in a new chat. The existing Android shell loads the shared Web UI. No APK built.
 - Full source check passed. Web suite initially reported 159/160, with a timing-sensitive permission digest assertion. The four focused tests passed and the test now waits for the actual callback. No live inference was executed.
+
+- DSH transcript presentation uses native message-source identity: runtime context, skill catalog and time context are not user bubbles. Journal events and original text remain unchanged. The live 6v journal replay reduced 25 native events to the two actual conversation messages; history/live/attachment regression and Web build passed.

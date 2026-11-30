@@ -127,6 +127,10 @@ export function dshHistory(journal: DshJournal): { messages:Message[]; running:b
       continue;
     }
     if(type==='user/message'){
+      // Native DSH uses user-role events for model-facing context as well as
+      // real input. Only an actual user source belongs in the user transcript.
+      // Keep every event in the journal for paging, turn boundaries and Fork.
+      if(obj(d.source).kind!=='user')continue;
       const parts=array(d.content).map(obj);
       const images=parts.flatMap(b=>b.type==='image'&&str(obj(b.attachment).attachmentId)?[{itemId:str(obj(b.attachment).attachmentId),imageIndex:0}]:[]);
       const files=parts.flatMap((b,i)=>b.type==='file'?[{itemId:id,fileIndex:i,name:str(b.name)||str(obj(b.file).name)||'file',path:''}]:[]);
