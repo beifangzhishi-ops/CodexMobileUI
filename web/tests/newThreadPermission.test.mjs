@@ -30,17 +30,19 @@ test('new-thread custom permission uses the direct native start response', async
 test('missing effective fields use a best-effort resume fallback', async () => {
   let resumes = 0;
   let remembered;
+  let finishRemember;
+  const completed = new Promise(resolve => { finishRemember = resolve; });
   const mode = await rememberNewThreadCustomPermission({
     threadId: 'thread-2',
     startResponse: { thread: { id: 'thread-2' } },
     readResume: async () => { resumes++; return effective; },
-    remember: (value) => { remembered = value; },
+    remember: (value) => { remembered = value; finishRemember(); },
   });
   assert.equal(mode, 'fallback');
   assert.equal(remembered, undefined);
   assert.ok(resumes <= 1);
-  await tick();
-  await tick();
+  const timeout = setTimeout(() => finishRemember(), 3000);
+  try { await completed; } finally { clearTimeout(timeout); }
   assert.equal(resumes, 1);
   assert.equal(remembered.profile, ':workspace');
 });
