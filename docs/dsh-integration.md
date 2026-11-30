@@ -1,6 +1,6 @@
 # DSH integration
 
-Development branch: feat/dsh-backend.
+Integrated into main on 2026-11-30.
 
 ## Runtime and interface
 - Identify the installed DSH build using key executable and ASAR file metadata. Copy the carrier with 12 bounded workers into its version directory under the exclusive host lease, check required companion files and sizes, recheck the installed build metadata, and write the completion marker last. Only marked snapshots can be started or retained as rollback. Incomplete copies are replaced on the next preparation. Reuse a matching snapshot with lightweight companion checks. The login launcher prints each preparation phase and its duration. Start the native Web Host on loopback with dedicated DSH_HOME and DSH_AGENTS_HOME.
@@ -23,7 +23,7 @@ Development branch: feat/dsh-backend.
 - Both 6v (0.2.1-rc.5) and noha (0.2.1-rc.2) passed the isolated native protocol-only probe, including search, permission, plan, rule/config writes, file upload, archive, unowned child rejection and an independent read-only completion monitor. The noha test used a temporary transferred source subset, not deployment. Both isolated model catalogs were empty; no model turns or live completion delivery were exercised. Temporary probe homes and transfer staging were removed.
 - Release work: validate actual turn streaming and approval results, attachments in completed turns, goal/queue/compaction, full history replay, search results with populated histories, native plugin management and composer Skill interaction, real question and subagent streams, live notification delivery, automation, path mapping, forced-termination/orphan recovery and both-host end-to-end behavior.
 - Scheduling: native DSH exposes schedule/catalog, list, update, delete and history; creation is agent-tool scoped, rather than a direct RPC for the existing MobileUI task editor. Reuse the existing shared scheduler with an explicit DSH execution backend instead of maintaining two independent task stores. The shared Gateway scheduler now stores the selected backend, uses the existing worktree and task history, and dispatches DSH through a localhost authenticated Web Bridge endpoint. The executor validates model, preset and workspace, correlates native turn events to its own prompt, and does not auto-approve requests. Codex quota enforcement stays Codex-specific.
-- Codex runtime cleanup is a separate task. Keep release changes isolated until validation is complete.
+- Codex runtime cleanup remains independent of DSH runtime management.
 
 ## Final integration checkpoint
 - Existing DSH sessions offer native Skill suggestions using /skill-name syntax. New unsent chats can enter the native syntax manually without creating a session just to fetch suggestions.
@@ -36,3 +36,8 @@ Development branch: feat/dsh-backend.
 ## Local sign-in and regression
 - Run Login-DshMobile.cmd interactively on the host. It starts the native loopback Web profile with the MobileUI-owned DshHome and the same runtime lease (including linked development worktrees), opens the native browser, and on Enter checks the model catalog then stops its own host. Never paste credentials into a chat or terminal. Close any independently running DSH login host before deployment.
 - Full source regression uses the approved sandbox-outside npm.cmd run check and npm.cmd --prefix web run test commands (Gateway compiled first). Generated Android checks run separately in the actual native checkout using npm.cmd run test:android-generated. No APK is required for source regression.
+
+## Deployment (2026-11-30)
+- Merged DSH in ab2c27b; Gateway and Web production builds succeeded. Deployed 6v Coordinator and both host Gateways plus the noha Web Agent. Both native Codex App Server processes remained running. Both host health endpoints returned HTTP 200; 6v served the new static bundle and its production DSH WebSocket returned deepseek-flash and deepseek-v4-pro.
+- 6v independent DSH login verified; noha requires its own sign-in. Choose Codex or DSH with the Agent button in a new chat. The existing Android shell loads the shared Web UI. No APK built.
+- Full source check passed. Web suite initially reported 159/160, with a timing-sensitive permission digest assertion. The four focused tests passed and the test now waits for the actual callback. No live inference was executed.
