@@ -36,7 +36,10 @@ process.once('SIGINT', () => void stop());
 process.once('SIGTERM', () => void stop());
 try {
   console.log('Starting the independent DSH Web profile. First startup may copy the installed runtime.');
+  console.log('Runtime store: ' + host.store);
+  console.log('Independent DshHome: ' + host.home);
   await host.start();
+  console.log('Native DSH Web Host is ready. Sign-in is a separate step.');
   console.log('Use the native browser page to sign in or configure the provider. Do not paste secrets into this terminal.');
   await input.question('When finished, press Enter to verify the model catalog and close this login host. ');
   const peer = await host.connect('none');
@@ -47,6 +50,6 @@ try {
     if (!count) { console.log('No model is available yet; check the native account/provider settings.'); process.exitCode = 1; }
   } finally { peer.close(); }
 } catch (error) {
-  console.error(/^DSH_[A-Z_]+$/.test(error?.message) ? error.message : 'DSH_LOGIN_UNCONFIRMED');
+  console.error(/^DSH_[A-Z_]+$/.test(error?.message) ? error.message : /^E[A-Z0-9_]+$/.test(error?.code ?? '') ? 'DSH_LOGIN_FAILED: ' + error.code : 'DSH_LOGIN_UNCONFIRMED');
   process.exitCode = 1;
 } finally { await stop(); }

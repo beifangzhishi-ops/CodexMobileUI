@@ -27,7 +27,7 @@
 
 ## DSH integration
 
-- DSH uses its own MobileUI-owned DshHome and agents directory and verified installed DeepSeek Harness Desktop runtime snapshot; never copy account credentials, mutate official Desktop homes, or start the Desktop UI. Bind native Web Host to loopback and keep its token private.
+- DSH uses its own MobileUI-owned DshHome and agents directory and installed DeepSeek Harness Desktop runtime snapshot identified by core file metadata; never copy account credentials, mutate official Desktop homes, or start the Desktop UI. Bind native Web Host to loopback and keep its token private.
 - Preserve backend and host identity throughout chat, file publication, notifications, settings and tasks. DSH projects use the verified first directory; tasks reuse the existing Gateway task store and explicit backend dispatch. DSH has no Codex quota or permanent-delete controls.
 - Use native DSH input parts and Skill syntax. Only durable native assistant text can authorize explicit file links. YAML editing is limited to the dedicated profile patch with revision checks. No MobileUI login or credential editor.
 - Validate actual native turns and physical browser/Android behavior before release; protocol-only probes are not inference acceptance.
@@ -78,7 +78,7 @@
 - The dedicated backend must not be exposed on any public port. Only the private Tailscale listeners for Gateway 48889 and Web Coordinator 4190 are authorized; public Funnel/OAuth ingress is retired. Do not alter unrelated Tailscale routes.
 - CCM Tailscale allowlist requires exactly one standalone `tailscale.exe` command per `exec_command`, with no shell wrapper, pipes, redirections or other commands. Confirm `trusted_tailscale: true` and exit code 0.
 - Backend startup fails closed if port 45891 belongs to an unknown listener or an owned backend is unhealthy. Require process name, exact private executable layout, owned PID file, listener PID and a bounded PID-file-to-process-start timestamp; when WMI is accessible, also require the matching command line. Under CCM WMI denial, use the verified listener/PID/birth-time fallback, never trust the PID file alone. Gateway follows the analogous rules.
-- Runtime discovery verifies complete companion files and fingerprints independent copies. Runtime upgrades happen only at a deliberate restart.
+- Codex runtime discovery verifies complete companion files and fingerprints independent copies. DSH uses core file metadata for version identity and required companion size/type checks; do not hash the full DSH runtime. Runtime upgrades happen only at a deliberate restart.
 - Proxy settings are inherited from the user's environment or system proxy into the child process. Never modify User/Machine environment settings.
 - Interactive native Codex authentication inside each dedicated home remains required for model turns. The Android WebView reaches the existing private Tailnet Web Coordinator; it does not perform a separate Gateway OAuth flow.
 
