@@ -159,7 +159,7 @@ button:hover { transition: background-color 100ms; }
 .conversation-inline-input:disabled { opacity: .7; }
 .conversation-rename-spinner { animation: spin 1600ms linear infinite; flex: none; }
 .conversation-end { display: flex; align-items: center; gap: 8px; flex: none; }
-.conversation-host { color: var(--dim); font-size: 11px; max-width: 42px; overflow: hidden; }
+.conversation-host { color: var(--dim); font-size: 11px; white-space: nowrap; flex: none; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #5897f9; display: inline-block; flex: none; }
 .status-dot.running { width: 12px; height: 12px; border: 2px solid #b4b4b4; border-top-color: transparent; background: none; animation: spin 1600ms linear infinite; will-change: transform; }
 .control-spin { animation: spin 1200ms linear infinite; }

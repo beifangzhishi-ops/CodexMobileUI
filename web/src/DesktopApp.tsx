@@ -1525,7 +1525,7 @@ export default function DesktopApp() {
             }}
             onBlur={(event) => saveInlineRename(item, location, event.currentTarget.value)} />
         </span>
-        <span className="conversation-end">{!nested && <span className="conversation-host">{item.hostId}</span>}
+        <span className="conversation-end"><span className="conversation-host">{!nested && <>{item.hostId} · </>}{isDshSession(item.id) ? 'DSH' : 'Codex'}</span>
           {inlineRename.saving ? <RefreshCw className="conversation-rename-spinner" size={13} aria-label="正在保存标题" /> :
             <StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} />}
         </span>
@@ -1534,8 +1534,8 @@ export default function DesktopApp() {
         onClick={() => chooseConversation(item.hostId, item.id)}>
         <span className="conversation-name" onDoubleClick={(event) => {
           event.preventDefault(); event.stopPropagation(); beginInlineRename(item, location);
-        }}>{isDshSession(item.id) ? 'DSH ? ' : ''}{item.title}</span>
-        <span className="conversation-end">{!nested && <span className="conversation-host">{item.hostId}</span>}<StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} /></span>
+        }}>{item.title}</span>
+        <span className="conversation-end"><span className="conversation-host">{!nested && <>{item.hostId} · </>}{isDshSession(item.id) ? 'DSH' : 'Codex'}</span><StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} /></span>
       </button>}
       <div className="conversation-row-actions">
         <button className={'row-pin' + (pinned ? ' is-pinned' : '')} title={pinned ? '取消置顶对话' : '置顶对话'}
@@ -2318,7 +2318,7 @@ export default function DesktopApp() {
           </>}
           {searchResults.map(({ conversation: item, snippet }) => <button className="search-result"
             key={conversationKey(item.hostId,item.id)} onClick={() => chooseConversation(item.hostId, item.id, item)}>
-            <FileText size={19}/><span><strong>{isDshSession(item.id)?'DSH ? ':''}{item.title}</strong>{snippet && <small>{snippet}</small>}<small>{item.hostId} · {getProjectName(item.project, item.hostId) ?? '无项目'} · {dateLabel(item.updatedAt)}</small></span><ChevronRight size={17}/>
+            <FileText size={19}/><span><strong>{item.title}</strong>{snippet && <small>{snippet}</small>}<small>{item.hostId} · {isDshSession(item.id) ? 'DSH' : 'Codex'} · {getProjectName(item.project, item.hostId) ?? '无项目'} · {dateLabel(item.updatedAt)}</small></span><ChevronRight size={17}/>
           </button>)}
           {threadSearch.bodyUnavailable && <p className="search-empty" role="status">DSH 正文索引不可用，当前仅搜索标题</p>}
           {threadSearch.truncated && <p className="search-empty">DSH 结果已达上限，请缩小关键词</p>}
