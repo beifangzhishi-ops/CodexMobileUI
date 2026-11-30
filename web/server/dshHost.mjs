@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, rename, rm, lstat, writeFile, open } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rename, rm, lstat, writeFile, readFile, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
@@ -61,12 +61,43 @@ function alive(pid) {
   catch (e) { return e.code !== 'ESRCH'; }
 }
 
+/** Only a known, completely dead owner/child pair permits automatic recovery.
+ * A crash between spawning and recording the child PID is intentionally ambiguous. */
+export function canRecoverDshLease(value,isAlive=alive) {
+  return Number.isSafeInteger(value?.owner)&&value.owner>0&&Number.isSafeInteger(value?.pid)&&value.pid>0&&
+    value.pid!==value.owner&&!isAlive(value.owner)&&!isAlive(value.pid);
+}
+
+/** Keep the verified current carrier and one rollback snapshot. Never touch
+ * the installation, Home, staging directories, or any non-fingerprint entry. */
+export async function pruneDshRuntimes(store,active) {
+  if(!SHA.test(active))throw Error('DSH_RUNTIME_FINGERPRINT');
+  const stat=await lstat(store);
+  if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('DSH_RUNTIME_STORE');
+  const current=await lstat(join(store,active));
+  if(!current.isDirectory()||current.isSymbolicLink())throw Error('DSH_RUNTIME_INTEGRITY');
+  const candidates=[];
+  for(const entry of await readdir(store,{withFileTypes:true})){
+    if(!SHA.test(entry.name)||entry.name===active||!entry.isDirectory()||entry.isSymbolicLink())continue;
+    const path=join(store,entry.name),info=await lstat(path);
+    if(!info.isDirectory()||info.isSymbolicLink())continue;
+    candidates.push({name:entry.name,path,at:info.mtimeMs});
+  }
+  candidates.sort((a,b)=>b.at-a.at||a.name.localeCompare(b.name));
+  const removed=[];
+  for(const entry of candidates.slice(1)){
+    try{const info=await lstat(entry.path);if(info.isDirectory()&&!info.isSymbolicLink()){await rm(entry.path,{recursive:true,force:true});removed.push(entry.name);}}catch{/* Locked runtimes remain for the next safe start. */}
+  }
+  return removed;
+}
+
 /** One private host process per Web Bridge, never one per browser. */
 export class DshHost {
   #boot = null;
   #child = null;
   #endpoint = null;
   #lease = null;
+  #releasing = null;
   #stopping = false;
   constructor({ root = process.cwd(), local = process.env.LOCALAPPDATA, prepare = prepareDshRuntime, spawnProcess = spawn } = {}) {
     if (!local) throw Error('DSH_LOCALAPPDATA_MISSING');
@@ -80,17 +111,34 @@ export class DshHost {
   }
   async #acquire() {
     await mkdir(join(this.root, '.state'), { recursive: true });
-    // Fail closed on a stale or malformed lease. Never adopt/kill an unknown
-    // process or start a second writer of the dedicated home.
-    const lease = await open(this.lock, 'wx').catch(e => { if (e.code === 'EEXIST') throw Error('DSH_HOST_LEASE_EXISTS'); throw e; });
-    this.#lease = lease;
-    await lease.writeFile(JSON.stringify({ owner: process.pid }));
+    // Serialize acquire/recovery. A stale recovery guard fails closed rather
+    // than risking a concurrent writer of the dedicated Home.
+    const guardPath=this.lock+'.guard';
+    const guard=await open(guardPath,'wx').catch(e=>{if(e.code==='EEXIST')throw Error('DSH_HOST_LEASE_GUARD_EXISTS');throw e;});
+    try{
+      let lease;
+      try{lease=await open(this.lock,'wx');}
+      catch(e){
+        if(e.code!=='EEXIST')throw e;
+        const stat=await lstat(this.lock);
+        if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)throw Error('DSH_HOST_LEASE_EXISTS');
+        let old;try{old=JSON.parse(await readFile(this.lock,'utf8'));}catch{throw Error('DSH_HOST_LEASE_EXISTS');}
+        if(!canRecoverDshLease(old))throw Error('DSH_HOST_LEASE_EXISTS');
+        await rm(this.lock);
+        lease=await open(this.lock,'wx');
+      }
+      this.#lease=lease;
+      await lease.writeFile(JSON.stringify({owner:process.pid}));
+      await lease.sync();
+    }catch(e){if(this.#lease)await this.#release();throw e;}
+    finally{await guard.close();await rm(guardPath,{force:true});}
   }
   async #release() {
+    if(this.#releasing)return this.#releasing;
     if (!this.#lease) return;
     const lease = this.#lease; this.#lease = null;
-    await lease.close();
-    await rm(this.lock, { force: true });
+    this.#releasing=(async()=>{await lease.close();await rm(this.lock,{force:true});})();
+    try{await this.#releasing;}finally{this.#releasing=null;}
   }
   async start() {
     if (this.#stopping) throw Error('DSH_HOST_STOPPING');
@@ -100,9 +148,10 @@ export class DshHost {
     return this.#boot;
   }
   async #start() {
+    await this.#releasing;
     await this.#acquire();
     try {
-      const { directory } = await this.prepare(this.source, this.store);
+      const { directory, fingerprint } = await this.prepare(this.source, this.store);
       if (this.#stopping) throw Error('DSH_HOST_STOPPING');
       await mkdir(this.home, { recursive: true });
       const stat = await lstat(this.home);
@@ -120,7 +169,11 @@ export class DshHost {
       this.#child = child;
       child.stderr.resume();
       child.once('exit', () => {
-        if (this.#child === child) { this.#child = null; this.#endpoint = null; void this.#release().catch(() => {}); }
+        if (this.#child === child) {
+          this.#child = null; this.#endpoint = null;
+          // During startup the catch path retains the lease through pruning.
+          if(!this.#boot)void this.#release().catch(()=>{});
+        }
       });
       const boot = new Promise((resolvePromise, reject) => {
         let buffer = '';
@@ -140,11 +193,17 @@ export class DshHost {
         };
         child.stdout.on('data', onData); child.once('exit', onError); child.once('error', onError);
       });
+      // A process may exit while ownership metadata is still being written.
+      void boot.catch(()=>{});
       // Persist ownership, never the launch token or a raw diagnostic stream.
       if (child.pid) await writeFile(this.lock, JSON.stringify({ owner: process.pid, pid: child.pid }));
       const endpoint = await boot;
       const response = await fetch(endpoint.base + '/', { signal: AbortSignal.timeout(5000), redirect: 'manual' });
       if (response.status !== 401) throw Error('DSH_HOST_AUTH_NOT_ENFORCED');
+      if(this.#child!==child||child.exitCode!==null||child.killed)throw Error('DSH_HOST_EXITED');
+      if(fingerprint&&resolve(directory)===resolve(this.store,fingerprint))
+        await pruneDshRuntimes(this.store,fingerprint).catch(()=>{});
+      if(this.#child!==child||child.exitCode!==null||child.killed)throw Error('DSH_HOST_EXITED');
       this.#endpoint = endpoint;
       return endpoint;
     } catch (error) {
@@ -170,6 +229,7 @@ export class DshHost {
       });
     }
     if (!child?.pid || !alive(child.pid)) await this.#release();
+    await this.#releasing;
   }
 }
 

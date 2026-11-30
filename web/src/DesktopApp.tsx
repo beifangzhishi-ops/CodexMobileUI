@@ -679,6 +679,9 @@ export default function DesktopApp() {
     chooseConversation(target.hostId, target.id);
   }, [sidebarSignature]);
   useEffect(() => {
+    if(isDshSession(pendingDeepLink.current?.id))live.enableDsh();
+  }, []);
+  useEffect(() => {
     const native = (window as Window & { ReactNativeWebView?: { postMessage: (message: string) => void } }).ReactNativeWebView;
     if (!native) return;
     native.postMessage('codexmobileui:active:' + JSON.stringify({
@@ -693,6 +696,7 @@ export default function DesktopApp() {
         !/^[a-zA-Z0-9_-]{8,256}$/.test(target.threadId ?? '')) return;
       const hostId = target.hostId as HostId;
       const threadId = target.threadId!;
+      if(isDshSession(threadId))live.enableDsh();
       pendingDeepLink.current = { hostId, id: threadId };
       const known = conversations.some((c) => c.hostId === hostId && c.id === threadId);
       if (known) {

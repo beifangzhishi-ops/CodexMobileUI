@@ -12,6 +12,11 @@ const reminderText = (value, limit) => typeof value === 'string'
 const validReminder = (e) => validId(e.taskId) && validId(e.runId) &&
   typeof e.at === 'number' && Number.isFinite(e.at) && e.at > Date.now() - MAX_AGE;
 const notificationKey = (e) => e.hostId + ':' + (e.kind === 'reminder' ? 'reminder:' + e.runId : e.turnId);
+const validDsh = e => /^session-[0-9a-f-]{36}$/i.test(e?.threadId ?? '') &&
+  typeof e.turnId==='string' && e.turnId.startsWith(e.threadId+'-end-') &&
+  /^\d{1,16}$/.test(e.turnId.slice(e.threadId.length+5)) &&
+  ['completed','failed','interrupted'].includes(e.status) &&
+  Number.isFinite(e.at) && e.at>Date.now()-MAX_AGE && e.at<=Date.now()+60000;
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 const subAgentThreadSources = new Set([
   'subAgent', 'subAgentReview', 'subAgentCompact', 'subAgentThreadSpawn', 'subAgentOther',
@@ -96,6 +101,7 @@ export class NotificationFeed {
     this.sequence = 0;
     this.events = [];
     this.reminderCursors = {};
+    this.dshCursors = {};
     this.clients = new Set();
     this.seen = new Set();
     this.pending = new Set();
@@ -110,6 +116,8 @@ export class NotificationFeed {
             if (!this.acceptsHost(host)) continue;
             if (Number.isSafeInteger(cursor) && cursor >= 0) this.reminderCursors[host] = cursor;
           }
+          for (const [host,cursor] of Object.entries(plain(state.dshCursors)))
+            if(this.acceptsHost(host)&&Number.isSafeInteger(cursor)&&cursor>=0)this.dshCursors[host]=cursor;
           this.events = state.events.filter((e) => e && Number.isSafeInteger(e.seq) && this.acceptsHost(e.hostId) &&
             (e.kind === 'reminder' ? validReminder(e) : validId(e.threadId) && validId(e.turnId)) &&
             typeof e.at === 'number' && e.at > Date.now() - MAX_AGE)
@@ -127,11 +135,46 @@ export class NotificationFeed {
     for (const event of this.events) this.seen.add(notificationKey(event));
   }
 
-  persist(sequence = this.sequence, events = this.events, reminderCursors = this.reminderCursors) {
+  persist(sequence = this.sequence, events = this.events, reminderCursors = this.reminderCursors, dshCursors = this.dshCursors) {
     mkdirSync(dirname(this.path), { recursive: true });
     const temp = this.path + '.partial';
-    writeFileSync(temp, JSON.stringify({ sequence, events, reminderCursors }), { mode: 0o600 });
+    writeFileSync(temp, JSON.stringify({ sequence, events, reminderCursors, dshCursors }), { mode: 0o600 });
     renameSync(temp, this.path);
+  }
+
+  observeDsh(hostId, event) {
+    if(!this.acceptsHost(hostId)||!validDsh(event))return;
+    this.commitDsh(hostId,[event],null);
+  }
+
+  observeDshBatch(hostId, rows) {
+    if(!this.acceptsHost(hostId)||!Array.isArray(rows)||rows.length>100)return;
+    let cursor=this.dshCursors[hostId]??0;
+    const accepted=[];
+    for(const row of rows){
+      if(!Number.isSafeInteger(row?.seq)||row.seq<=cursor||row.hostId!==hostId)continue;
+      if(!validDsh(row))continue;
+      cursor=row.seq;accepted.push(row);
+    }
+    if(cursor!==(this.dshCursors[hostId]??0))this.commitDsh(hostId,accepted,cursor);
+  }
+
+  commitDsh(hostId, rows, cursor) {
+    let sequence=this.sequence;
+    const seen=new Set(this.seen),added=[];
+    for(const row of rows){
+      const event={hostId,threadId:row.threadId,turnId:row.turnId,status:row.status,
+        title:compact(row.title,MAX_TITLE)||'DSH',preview:compact(row.preview,MAX_PREVIEW),at:row.at};
+      const key=notificationKey(event);
+      if(seen.has(key))continue;
+      seen.add(key);added.push({...event,seq:++sequence});
+    }
+    if(!added.length&&cursor===null)return;
+    const retained=[...this.events,...added].filter(e=>e.at>Date.now()-MAX_AGE).slice(-MAX_EVENTS);
+    const cursors=cursor===null?this.dshCursors:{...this.dshCursors,[hostId]:cursor};
+    this.persist(sequence,retained,this.reminderCursors,cursors);
+    this.sequence=sequence;this.events=retained;this.dshCursors=cursors;this.seen=new Set(retained.map(notificationKey));
+    for(const event of added)for(const send of this.clients)send(event);
   }
 
   observeReminders(hostId, results) {

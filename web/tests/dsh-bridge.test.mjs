@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { prepareDshRuntime } from '../server/dshHost.mjs';
+import { prepareDshRuntime, pruneDshRuntimes, canRecoverDshLease } from '../server/dshHost.mjs';
 import { DshAgentConnection, validDshRequest, validQuestionAnswer } from '../server/dshBridge.mjs';
 import { readDshRules, writeDshRules, settingMutationAllowed } from '../server/dshSettings.mjs';
 
@@ -22,6 +22,31 @@ test('immutable DSH runtime reuses the exact fingerprint and rejects corrupted c
     await assert.rejects(prepareDshRuntime(source, store), /DSH_RUNTIME_INTEGRITY/);
     assert.equal(await readFile(join(source,'resources','app.asar'),'utf8'), 'resources/app.asar');
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('DSH runtime cleanup preserves current plus rollback and never touches non-runtime entries',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'dsh-cleanup-'));
+  try{
+    const ids=['a','b','c','d'].map(x=>x.repeat(64));
+    for(const id of [...ids,'.stage-pending','notes'])await mkdir(join(root,id));
+    const removed=await pruneDshRuntimes(root,ids[0]);
+    assert.equal(removed.length,2);
+    assert.ok(!removed.includes(ids[0]));
+    assert.ok(removed.every(id=>ids.slice(1).includes(id)));
+    assert.deepEqual(await readFile(join(root,'notes','test')).catch(e=>e.code),'ENOENT');
+    await writeFile(join(root,'notes','test'),'safe');
+    await writeFile(join(root,'.stage-pending','test'),'safe');
+    assert.equal(await readFile(join(root,'notes','test'),'utf8'),'safe');
+    await assert.rejects(pruneDshRuntimes(root,'invalid'),/DSH_RUNTIME_FINGERPRINT/);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('stale lease recovery requires two distinct verifiably dead PIDs',()=>{
+  assert.equal(canRecoverDshLease({owner:1,pid:2},()=>false),true);
+  assert.equal(canRecoverDshLease({owner:1,pid:2},pid=>pid===2),false);
+  assert.equal(canRecoverDshLease({owner:1,pid:2},pid=>pid===1),false);
+  assert.equal(canRecoverDshLease({owner:1},()=>false),false);
+  assert.equal(canRecoverDshLease({owner:1,pid:1},()=>false),false);
 });
 test('DSH boundary rejects raw RPC and arbitrary project paths, approvals and input variants', () => {
   const check = (method, params) => validDshRequest({ id: 1, method, params });

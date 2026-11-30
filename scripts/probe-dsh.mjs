@@ -4,6 +4,7 @@ import { resolve, join } from 'node:path';
 import assert from 'node:assert/strict';
 import { DshHost } from '../web/server/dshHost.mjs';
 import { DshAgentConnection } from '../web/server/dshBridge.mjs';
+import { DshCompletionMonitor } from '../web/server/dshCompletionMonitor.mjs';
 
 const dir = resolve('.tmp', 'dsh-probes');
 await mkdir(dir, { recursive: true });
@@ -14,6 +15,7 @@ host.store = resolve('.tmp', 'dsh-probe-runtime');
 // For protocol-only retests use the installed carrier; the snapshot path is tested separately.
 if (process.argv.includes('--protocol-only')) host.prepare = async source => ({ directory: source });
 let connection;
+let monitor;
 try {
   const peer = await host.connect();
   connection = new DshAgentConnection(peer, { send() {}, resolveProject: async () => root, home: host.home });
@@ -63,8 +65,14 @@ try {
   assert.ok(uploaded.receiptId);
   const archived = await connection.dispatch('archive', { sessionId, archived:true });
   assert.ok(archived.archivedSessionIds.includes(sessionId));
+  monitor=new DshCompletionMonitor({host,path:join(root,'notice-monitor.json'),emit:()=>assert.fail('No model turn was started')});
+  monitor.enable();
+  await monitor.scan(await monitor.connect(),sessionId,monitor.state.since);
+  assert.ok(Number.isSafeInteger(monitor.state.cursors[sessionId]));
+  console.log('Independent read-only completion monitor connected and scanned a native journal');
   console.log('Native session creation, follow, rename, permission, upload, archive verified');
 } finally {
+  await monitor?.stop();
   connection?.close();
   await host.stop();
   await rm(root, { recursive:true, force:true });

@@ -32,7 +32,10 @@ export function useLiveAgents(){
     deleteQueued:async(host:HostId,id:string,itemId:string)=>{if(!isDshSession(id))return codex.deleteQueued(host,id,itemId);await native(host,'queue',id,{action:'remove',itemId});},
     select:(host:HostId,id:string,hit?:Parameters<typeof codex.select>[2])=>isDshSession(id)?dsh.select(host,id):codex.select(host,id,hit),
     readThread:(host:HostId,id:string)=>isDshSession(id)?dsh.select(host,id):codex.readThread(host,id),
-    refresh:async(host:HostId)=>{await codex.refresh(host);if(dsh.status[host]==='online')await dsh.refresh(host);},
+    refresh:async(host:HostId)=>{
+      const results=await Promise.allSettled([codex.refresh(host),...(dsh.status[host]==='online'?[dsh.refresh(host)]:[])]);
+      if(results.every(r=>r.status==='rejected'))throw (results[0] as PromiseRejectedResult).reason;
+    },
     request,
     send:(host:HostId,id:string|null,project:string|null,value:string,options:SendOptions&{backend?:'codex'|'dsh'}):ReturnType<typeof codex.send>=>
       (isDshSession(id)||(!id&&options.backend==='dsh'))?dsh.send(host,id,project,value,options):codex.send(host,id,project,value,options),

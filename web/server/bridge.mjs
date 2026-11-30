@@ -23,6 +23,7 @@ import {
 import { VISUALIZE_FRAME_CSP, VISUALIZE_FRAME_VERSION, visualizeFrame } from './visualizeFrame.mjs';
 import { createHostRegistry } from './hostRegistry.mjs';
 import { DshHost } from './dshHost.mjs';
+import { DshCompletionMonitor } from './dshCompletionMonitor.mjs';
 import { attachDshBrowser, relayDshPeer } from './dshBridge.mjs';
 
 // This file is copied unchanged to noha's host-only bundle for agent mode.
@@ -100,6 +101,15 @@ if (coordinator && !/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:4190$/.test(conf
 const port = coordinator ? 4190 : 4191;
 // DSH is independently lazy-started and has no effect on Codex availability.
 let dshHost;
+let dshMonitor;
+const dshNotices=notificationFeed??new NotificationFeed(resolve('.state/dsh-notification-events.json'),id=>id===localHostId);
+const dshMonitorPath=resolve('.state/dsh-notification-monitor.json');
+function enableDshHost(){
+  dshHost??=new DshHost();
+  dshMonitor??=new DshCompletionMonitor({host:dshHost,path:dshMonitorPath,emit:event=>dshNotices.observeDsh(localHostId,event)});
+  try{dshMonitor.start();}catch{/* A damaged notification state must not disable chat. */}
+  return dshHost;
+}
 async function dshProjectRoot(projectId) {
   const value = await requestLocalGateway('project/read', { projectId });
   const project = value?.project;
@@ -399,6 +409,13 @@ const server = http.createServer((req, res) => {
     void readLocalReminderEvents(after).then((events) => {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ events }));
     }).catch(() => res.writeHead(503).end());
+    return;
+  }
+  const dshRequest=!coordinator&&req.method==='GET'&&/^\/internal\/dsh-events\?after=(0|[1-9]\d{0,15})$/.exec(req.url??'');
+  if(dshRequest){
+    const after=Number(dshRequest[1]);
+    if(req.headers.origin||!privatePeerAuthorized(req)||!Number.isSafeInteger(after)){res.writeHead(403).end();return;}
+    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({events:dshNotices.events.filter(e=>e.seq>after).slice(0,100)}));
     return;
   }
   if (!coordinator || !browserAuthorized(req)) {
@@ -1282,7 +1299,7 @@ server.on('upgrade', (req, socket, head) => {
         peerUrl.pathname = '/peer/dsh';
         relayDshPeer(client, peerUrl.href, host.credential);
       } else {
-        try { dshHost ??= new DshHost(); void attachDshBrowser(client, dshHost, dshProjectRoot); }
+        try { void attachDshBrowser(client, enableDshHost(), dshProjectRoot); }
         catch { client.close(1011, 'DSH unavailable'); }
       }
       return;
@@ -1295,6 +1312,18 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 server.listen(port, '127.0.0.1', () => { console.log('Web bridge mode=' + mode + ' listening on loopback port ' + port); });
+// Once opted in, the read-only monitor resumes independently of browser clients.
+if(existsSync(dshMonitorPath)){try{enableDshHost();}catch{/* Native Codex remains independent. */}}
+let dshStopping=false;
+async function stopBridge(){
+  if(dshStopping)return;
+  dshStopping=true;
+  await dshMonitor?.stop().catch(()=>{});
+  await dshHost?.stop().catch(()=>{});
+  process.exit(0);
+}
+process.once('SIGINT',()=>void stopBridge());
+process.once('SIGTERM',()=>void stopBridge());
 if (notificationFeed) {
   watchNativeCompletions(notificationFeed, '6v', 'ws://127.0.0.1:45891');
   for (const { id } of hostRegistry.list()) {
@@ -1322,7 +1351,14 @@ if (notificationFeed) {
         }
         notificationFeed.observeReminders(id, events);
       } catch { /* The persisted cursor lets a reconnect resume from the last event. */ }
-      finally { setTimeout(poll, 5000).unref(); }
+      finally {
+        if(!peer.primary)try{
+          const url=new URL('/internal/dsh-events',peer.peerUrl);url.protocol='http:';
+          const events=await readReminderEvents(url,peer.credential,notificationFeed.dshCursors[id]??0);
+          notificationFeed.observeDshBatch(id,events);
+        }catch{/* The DSH cursor is separate from reminders. */}
+        setTimeout(poll, 5000).unref();
+      }
     };
     void poll();
   }
