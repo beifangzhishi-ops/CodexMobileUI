@@ -97,11 +97,11 @@ test('Android retains Tailnet onboarding and a safe retry screen, but not the ol
 
 test('Android native release does not allow HTTP or cleartext notification channels', () => {
   const nativeNotifications = read('native/notifications/NotificationListenerService.kt');
-  const androidNotifications = read('android/app/src/main/java/dev/codexmobileui/app/NotificationListenerService.kt');
-  const manifest = read('android/app/src/main/AndroidManifest.xml');
+  const manifestPlugin = read('plugins/withPrivateAndroidManifest.cjs');
   assert.equal(config.expo.android.usesCleartextTraffic, false);
-  assert.match(manifest, /android:usesCleartextTraffic="false"/);
-  for (const text of [nativeNotifications, androidNotifications]) {
+  assert.ok(config.expo.plugins.includes('./plugins/withPrivateAndroidManifest.cjs'));
+  assert.match(manifestPlugin, /application\.\$\['android:usesCleartextTraffic'\] = 'false'/);
+  for (const text of [nativeNotifications]) {
     assert.match(text, /wss:\/\//);
     assert.match(text, /replaceFirst\("wss:", "https:"\)/);
     assert.doesNotMatch(text, /"ws:\/\//);
