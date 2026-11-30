@@ -260,9 +260,10 @@ try {
     await rosterPage.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await waitUntil(() => rosterPage.evaluate("Array.from(document.querySelectorAll('.tree-host strong')).some(el => el.textContent === 'Third workstation')"), 'third host in real shared sidebar');
     assert.deepEqual(await rosterPage.evaluate('window.fixtureHostConnections.slice().sort()'), ['6v', 'noha', 'test-peer']);
-    await click(rosterPage, '.composer-host-selector');
+    await click(rosterPage, '.composer-host-selector[data-popup-trigger]');
+    await waitUntil(()=>rosterPage.evaluate("Array.from(document.querySelectorAll('.target-popover button')).some(el=>el.textContent.includes('Third workstation'))"),'host selection popup');
     await rosterPage.evaluate("Array.from(document.querySelectorAll('.target-popover button')).find(el => el.textContent.includes('Third workstation')).click()");
-    await waitUntil(() => rosterPage.evaluate("document.querySelector('.composer-host-selector')?.textContent.includes('test-peer')"), 'third host composer selection');
+    await waitUntil(() => rosterPage.evaluate("document.querySelector('.composer-host-selector[data-popup-trigger]')?.textContent.includes('test-peer')"), 'third host composer selection');
     await screenshot(rosterPage, resolve(screenshotDir, 'multi-host-desktop.png'));
     await rosterPage.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await new Promise(resolveWait => setTimeout(resolveWait, 350));
@@ -273,6 +274,24 @@ try {
     assert.ok(await rosterPage.evaluate("Array.from(document.querySelectorAll('.tree-host strong')).some(el => el.textContent === 'Third workstation')"));
     await screenshot(rosterPage, resolve(screenshotDir, 'multi-host-narrow.png'));
   } finally { rosterPage.close(); }
+
+  const pluginsPage=await page('http://127.0.0.1:'+webPort+'/tests/fixtures/plugin-manager.chromium.html');
+  try{
+    await pluginsPage.command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await waitUntil(()=>pluginsPage.evaluate("document.querySelector('.plugin-manager-row')?.textContent.includes('Installed plugin')"),'installed plugins before market');
+    await waitUntil(()=>pluginsPage.evaluate("window.fixturePluginCalls.some(x=>x.action==='listMarket')"),'market request in flight');
+    assert.equal(await pluginsPage.evaluate("document.querySelectorAll('.plugin-manager-row').length"),1);
+    assert.equal(await pluginsPage.evaluate("document.querySelector('.plugin-manager-row button').disabled"),false);
+    await screenshot(pluginsPage,resolve(screenshotDir,'plugins-installed-first.png'));
+    await pluginsPage.evaluate('window.fixtureReleaseMarket()');
+    await waitUntil(()=>pluginsPage.evaluate("document.querySelectorAll('.plugin-manager-row').length===51"),'bounded market first page');
+    await pluginsPage.evaluate("Array.from(document.querySelectorAll('.plugin-manager-header button')).at(-1).click()");
+    await waitUntil(()=>pluginsPage.evaluate("document.querySelectorAll('.plugin-manager-row')[1]?.textContent.includes('Market plugin 50')"),'market next page');
+    await pluginsPage.evaluate("(()=>{const i=document.querySelector('.plugin-manager input:not([type=checkbox])');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'Market plugin 124');i.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    await waitUntil(()=>pluginsPage.evaluate("document.querySelectorAll('.plugin-manager-row').length===1&&document.querySelector('.plugin-manager-row')?.textContent.includes('Market plugin 124')"),'server search across pages');
+    await screenshot(pluginsPage,resolve(screenshotDir,'plugins-search-narrow.png'));
+    assert.ok(await pluginsPage.evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'));
+  }finally{pluginsPage.close();}
 
   assert.deepEqual(browserErrors, [], `Chromium runtime errors: ${browserErrors.join('; ')}`);
   console.log(`PASS: real Chromium project pagination and parent/child activity at desktop and 390px; screenshots: ${screenshotDir}`);

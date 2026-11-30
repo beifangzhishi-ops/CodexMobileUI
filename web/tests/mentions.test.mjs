@@ -37,16 +37,14 @@ test('native catalogs are parsed and only accessible or installed entries are ex
   assert.deepEqual(filteredMentions(items, 'scaffold').map((item) => item.kind), ['skill']);
 });
 
-test('the plugin fallback and independent catalog errors preserve available entries', async () => {
+test('independent catalog errors preserve available entries without fetching the full market', async () => {
   const items = await fetchMentions(async (method) => {
     if (method === 'skills/list') return { data: [{ skills: [skill] }] };
     if (method === 'app/list' || method === 'plugin/installed') throw Error('Not supported');
-    if (method === 'plugin/list') return { marketplaces: [{
-      name: 'official', plugins: [plugin],
-    }] };
+    assert.notEqual(method, 'plugin/list');
     throw Error('Unexpected');
   });
-  assert.deepEqual(items.map((item) => item.kind), ['skill', 'plugin']);
+  assert.deepEqual(items.map((item) => item.kind), ['skill']);
   await assert.rejects(() => fetchMentions(async () => { throw Error('offline'); }),
     /MENTION_CATALOG_UNAVAILABLE/);
 });

@@ -19,6 +19,12 @@ export function PluginManager({host,backend,online,request,dshRequest,onBusy}:{
 }){
   const [items,setItems]=useState<Item[]>([]);
   const [query,setQuery]=useState('');
+  const [page,setPage]=useState(0);
+  const [market,setMarket]=useState<{items:Item[];total:number;page:number;pageSize:number;requestedPage:number;query:string;partial:boolean}|null>(null);
+  const [marketLoading,setMarketLoading]=useState(false);
+  const [marketError,setMarketError]=useState('');
+  const marketSeq=useRef(0);
+  const installedSeq=useRef(0);
   const [installedOnly,setInstalledOnly]=useState(false);
   const [spec,setSpec]=useState('');
   const [inspection,setInspection]=useState<{spec:string;name:string;version:string;description:string}|null>(null);
@@ -32,13 +38,39 @@ export function PluginManager({host,backend,online,request,dshRequest,onBusy}:{
   useEffect(()=>{onBusy(busy);return()=>onBusy(false);},[busy,onBusy]);
   const call=useCallback((params:Record<string,unknown>,timeout=40000)=>backend==='dsh'?dshRequest(host,'pluginManage',params,timeout):request(host,'web/pluginManage',params,timeout),[backend,host,request,dshRequest]);
   const refresh=useCallback(async()=>{
+    const seq=++installedSeq.current;
     setLoading(true);setError('');
-    try{const result=await call({action:'list'});
-      if(alive.current){setItems(rows(result));setPartial(obj(result).partial===true);}
-    }catch{if(alive.current)setError('无法读取原生插件目录，请刷新重试。');}
-    finally{if(alive.current)setLoading(false);}
+    try{
+      const result=await call({action:backend==='codex'?'listInstalled':'list'});
+      if(alive.current&&seq===installedSeq.current){setItems(rows(result));setPartial(obj(result).partial===true);}
+    }catch{if(alive.current&&seq===installedSeq.current)setError('无法读取原生插件目录，请刷新重试。');}
+    finally{if(alive.current&&seq===installedSeq.current)setLoading(false);}
+  },[call,backend]);
+  const refreshMarket=useCallback(async(q:string,p:number,force=false)=>{
+    const seq=++marketSeq.current;
+    setMarketLoading(true);setMarketError('');
+    try{
+      const result=await call({action:'listMarket',query:q,page:p,refresh:force});
+      const value=obj(result), total=Number(value.total),current=Number(value.page),pageSize=Number(value.pageSize);
+      if(!Number.isSafeInteger(total)||total<0||!Number.isSafeInteger(current)||current<0||pageSize!==50)throw Error('PLUGIN_CATALOG_INVALID');
+      if(alive.current&&seq===marketSeq.current)setMarket({items:rows(result),total,page:current,pageSize,requestedPage:p,query:q,partial:value.partial===true});
+    }catch{if(alive.current&&seq===marketSeq.current)setMarketError('无法读取插件市场，请刷新重试。');}
+    finally{if(alive.current&&seq===marketSeq.current)setMarketLoading(false);}
   },[call]);
-  useEffect(()=>{if(online)void refresh();},[online,refresh]);
+  useEffect(()=>{
+    if(online)void refresh();else setLoading(false);
+    return()=>{installedSeq.current++;};
+  },[online,refresh]);
+  useEffect(()=>{
+    if(backend!=='codex'||!online||installedOnly){setMarketLoading(false);return;}
+    setMarketLoading(true);
+    const timer=window.setTimeout(()=>void refreshMarket(query,page),query?250:0);
+    return()=>{window.clearTimeout(timer);marketSeq.current++;};
+  },[backend,online,installedOnly,query,page,refreshMarket]);
+  const refreshAll=()=>{
+    void refresh();
+    if(backend==='codex'&&!installedOnly)void refreshMarket(query,page,true);
+  };
   async function mutate(params:Record<string,unknown>,name:string,action:Action){
     if(busy||loading||!online)return;
     if((action==='install'||action==='uninstall'||action==='enable')&&!window.confirm(labels[action]+'「'+name+'」？'))return;
@@ -50,7 +82,8 @@ export function PluginManager({host,backend,online,request,dshRequest,onBusy}:{
       setNotice((statuses[status]??'结果未确认')+(result.needsAuth===true?'；部分关联应用需要在电脑上完成授权。':'')+(result.pendingBuilds===true?'；存在需要单独批准的构建脚本，请在电脑端处理。':''));
       setInspection(null);
       await refresh();
-    }catch{if(alive.current)setError('操作未确认，请刷新核对实际插件状态。不会自动重试。');}
+      if(alive.current&&backend==='codex'&&!installedOnly)void refreshMarket(query,page);
+    }catch{if(alive.current){setError('操作未确认，请刷新核对实际插件状态。不会自动重试。');}}
     finally{if(alive.current)setBusy(false);}
   }
   async function inspect(){
@@ -65,12 +98,23 @@ export function PluginManager({host,backend,online,request,dshRequest,onBusy}:{
   }
   const filter=query.trim().toLowerCase();
   const visible=items.filter(r=>(!installedOnly||r.installed)&&(!filter||[r.title,r.description,r.id,r.group].some(s=>s.toLowerCase().includes(filter))));
+  const currentMarket=market?.query===query&&market.requestedPage===page?market:null;
+  const installedIds=new Set(items.filter(r=>r.installed).map(r=>r.id));
+  const marketRows=currentMarket?.items.filter(r=>!installedIds.has(r.id))??[];
+  const renderItem=(item:Item,isMarket=false)=><div className="plugin-manager-row" key={item.id}>
+      <div className="plugin-manager-detail"><strong>{item.title}</strong>
+        <small>{[item.group,item.version,item.installed?(item.enabled?'已启用':'已停用'):'未安装'].filter(Boolean).join(' · ')}</small>
+        {item.description&&<p>{item.description}</p>}{item.notice&&<small>{item.notice}</small>}
+      </div>
+      <div className="plugin-manager-actions">{item.actions.map(action=><button type="button" key={action} disabled={busy||loading||(isMarket&&marketLoading)||!online}
+        onClick={()=>void mutate({action,id:item.id},item.title,action)}>{labels[action]}</button>)}</div>
+    </div>;
   return <div className="plugin-manager">
     <div className="plugin-manager-header"><Package size={18}/><strong>{backend==='dsh'?'DSH':'Codex'} 插件管理</strong>
-      <button type="button" disabled={!online||busy||loading} onClick={()=>void refresh()}><RefreshCw size={15}/>刷新</button></div>
+      <button type="button" disabled={!online||busy||loading} onClick={refreshAll}><RefreshCw size={15}/>刷新</button></div>
     {!online&&<p role="status">等待目标内核连接。</p>}
-    <input aria-label="搜索插件" value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索插件"/>
-    <label>仅显示已安装<input type="checkbox" checked={installedOnly} onChange={e=>setInstalledOnly(e.target.checked)}/></label>
+    <input aria-label="搜索插件" value={query} disabled={busy} maxLength={200} onChange={e=>{setQuery(e.target.value);setPage(0);}} placeholder="搜索插件"/>
+    <label>仅显示已安装<input type="checkbox" checked={installedOnly} disabled={busy} onChange={e=>setInstalledOnly(e.target.checked)}/></label>
     {backend==='dsh'&&<div className="plugin-spec">
       <label>插件包<input value={spec} maxLength={214} disabled={busy||loading} onChange={e=>{setSpec(e.target.value);setInspection(null);}} placeholder="@scope/package"/></label>
       <button type="button" disabled={!online||busy||loading||!spec.trim()} onClick={()=>void inspect()}>检查插件包</button>
@@ -80,14 +124,22 @@ export function PluginManager({host,backend,online,request,dshRequest,onBusy}:{
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {partial&&<p role="status">部分原生插件市场未能加载。</p>}
     {loading&&<p role="status">读取中…</p>}
-    {!loading&&!error&&online&&!visible.length&&<p>没有匹配的插件。</p>}
-    {visible.map((item,i)=><div className="plugin-manager-row" key={item.id+':'+i}>
-      <div className="plugin-manager-detail"><strong>{item.title}</strong>
-        <small>{[item.group,item.version,item.installed?(item.enabled?'已启用':'已停用'):'未安装'].filter(Boolean).join(' · ')}</small>
-        {item.description&&<p>{item.description}</p>}{item.notice&&<small>{item.notice}</small>}
-      </div>
-      <div className="plugin-manager-actions">{item.actions.map(action=><button type="button" key={action} disabled={busy||loading||!online}
-        onClick={()=>void mutate({action,id:item.id},item.title,action)}>{labels[action]}</button>)}</div>
-    </div>)}
+    {!loading&&!error&&online&&!visible.length&&<p>{backend==='codex'?'没有匹配的已安装插件。':'没有匹配的插件。'}</p>}
+    {backend==='codex'&&<strong>已安装插件</strong>}
+    {visible.map(item=>renderItem(item))}
+    {backend==='codex'&&!installedOnly&&<>
+      <div className="plugin-manager-header"><strong>插件市场</strong>
+        {currentMarket&&<small>共 {currentMarket.total} 个</small>}</div>
+      {marketError&&<p role="alert">{marketError}</p>}
+      {currentMarket?.partial&&<p role="status">部分原生插件市场未能加载。</p>}
+      {marketLoading&&<p role="status">加载插件市场…</p>}
+      {!marketLoading&&!marketError&&currentMarket?.total===0&&<p>没有匹配的市场插件。</p>}
+      {marketRows.map(item=>renderItem(item,true))}
+      {currentMarket&&currentMarket.total>currentMarket.pageSize&&<div className="plugin-manager-header">
+        <button type="button" disabled={marketLoading||busy||!online||currentMarket.page===0} onClick={()=>setPage(currentMarket.page-1)}>上一页</button>
+        <small>{currentMarket.page+1} / {Math.ceil(currentMarket.total/currentMarket.pageSize)}</small>
+        <button type="button" disabled={marketLoading||busy||!online||(currentMarket.page+1)*currentMarket.pageSize>=currentMarket.total} onClick={()=>setPage(currentMarket.page+1)}>下一页</button>
+      </div>}
+    </>}
   </div>;
 }

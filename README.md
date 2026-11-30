@@ -17,6 +17,7 @@ native-client and quota-protection limitations.
 - File and image attachments, private file previews, inline Visualize components, notifications and quota indicators.
 - Android WebView reuses the shared web interface; Windows users use a browser. The standalone EXE line was retired on 2026-11-27.
 
+- Codex plugin management loads installed plugins independently, with a host-local marketplace cache, server-side search and 50-item pages; large native catalog frames stay off the chat connection.
 - DeepSeek Harness (DSH) runs as an independent native backend in the same chat interface, with shared task scheduling, plugin management and file delivery. Choose the Agent in the new-chat composer. See [DSH integration and local sign-in](docs/dsh-integration.md).
 
 ## Getting started
