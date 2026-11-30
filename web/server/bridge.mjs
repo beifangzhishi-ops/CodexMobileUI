@@ -22,6 +22,11 @@ import {
 } from './publicationPreview.mjs';
 import { VISUALIZE_FRAME_CSP, VISUALIZE_FRAME_VERSION, visualizeFrame } from './visualizeFrame.mjs';
 import { createHostRegistry } from './hostRegistry.mjs';
+import { DshHost } from './dshHost.mjs';
+import { DshCompletionMonitor } from './dshCompletionMonitor.mjs';
+import { attachDshBrowser, relayDshPeer } from './dshBridge.mjs';
+import { manageCodexPlugins, validPluginManagement } from './pluginManagement.mjs';
+import { executeDshScheduled, validDshScheduledInput } from './dshScheduler.mjs';
 
 // This file is copied unchanged to noha's host-only bundle for agent mode.
 // Neither endpoint ever listens on a non-loopback interface.
@@ -96,6 +101,26 @@ let lastQuotaGuardStateJson = '';
 if (coordinator && !/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:4190$/.test(config.origin))
   throw Error('Invalid private IP configuration');
 const port = coordinator ? 4190 : 4191;
+// DSH is independently lazy-started and has no effect on Codex availability.
+let dshHost;
+let dshMonitor;
+const dshNotices=notificationFeed??new NotificationFeed(resolve('.state/dsh-notification-events.json'),id=>id===localHostId);
+const dshMonitorPath=resolve('.state/dsh-notification-monitor.json');
+function enableDshHost(){
+  dshHost??=new DshHost();
+  dshMonitor??=new DshCompletionMonitor({host:dshHost,path:dshMonitorPath,emit:event=>dshNotices.observeDsh(localHostId,event)});
+  try{dshMonitor.start();}catch{/* A damaged notification state must not disable chat. */}
+  return dshHost;
+}
+async function dshProjectRoot(projectId) {
+  const value = await requestLocalGateway('project/read', { projectId });
+  const project = value?.project;
+  if (project?.id !== projectId || !Array.isArray(project.roots)) throw Error('PROJECT_UNAVAILABLE');
+  const first = project.roots[0];
+  const path = typeof first === 'string' ? first : first?.path;
+  if (typeof path !== 'string' || !/^[A-Za-z]:[\\/]/.test(path)) throw Error('PROJECT_ROOT_UNAVAILABLE');
+  return path;
+}
 const automationMethods = new Set([
   'automation/list', 'automation/inbox', 'automation/runs', 'automation/read',
   'automation/create', 'automation/update', 'automation/toggle',
@@ -121,7 +146,7 @@ async function requestLocalGateway(method, params) {
       handshakeTimeout: 10000, perMessageDeflate: false,
     });
     let settled = false;
-    const needsNativeRead = ['workspace/publication/publish', 'workspace/visualize/read'].includes(method) ||
+    const needsNativeRead = ['project/read', 'workspace/publication/publish', 'workspace/visualize/read'].includes(method) ||
       (['workspace/hostFileRead', 'workspace/hostFileWrite'].includes(method) && params?.kind === 'projectRules');
     let phase = 'connecting';
     const finish = (error, result) => {
@@ -132,7 +157,7 @@ async function requestLocalGateway(method, params) {
       if (error) rejectPromise(error);
       else resolvePromise(result);
     };
-    const timer = setTimeout(() => finish(Error('GATEWAY_TIMEOUT')), 45000);
+    const timer = setTimeout(() => finish(Error('GATEWAY_TIMEOUT')), ['automation/create','automation/update'].includes(method)?180000:45000);
     ws.on('open', () => ws.send(JSON.stringify({ type: 'connect' })));
     ws.on('message', (frame, binary) => {
       if (binary) return;
@@ -364,6 +389,13 @@ async function readLocalReminderEvents(after) {
   return readReminderEvents(new URL('http://127.0.0.1:48889/internal/reminder-events'), token, after);
 }
 
+async function publishDshVerified(payload){
+  const token=readFileSync(resolve('.state/reminder-feed-token'),'utf8').trim();
+  if(!/^[a-f0-9]{64}$/.test(token))throw Error('PUBLICATION_UNAVAILABLE');
+  const response=await fetch('http://127.0.0.1:48889/internal/dsh-publication',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(120000),redirect:'error'});
+  if(!response.ok)throw Error('PUBLICATION_UNAVAILABLE');
+  return response.json();
+}
 function reject(socket, code = 403) {
   socket.end('HTTP/1.1 ' + code + ' Forbidden\r\nConnection: close\r\n\r\n');
 }
@@ -374,6 +406,35 @@ const server = http.createServer((req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.url === '/healthz' && req.socket.remoteAddress === '127.0.0.1') {
     res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return;
+  }
+  if(req.url==='/internal/dsh-schedule'&&req.method==='POST'){
+    const header=req.headers.authorization??'';
+    let authorized=false;
+    if(req.socket.remoteAddress==='127.0.0.1'&&req.headers.host==='127.0.0.1:'+port&&!req.headers.origin&&/^Bearer [a-f0-9]{64}$/.test(header)){
+      try{const token=readFileSync(resolve('.state/reminder-feed-token'),'utf8').trim();authorized=/^[a-f0-9]{64}$/.test(token)&&timingSafeEqual(Buffer.from(header),Buffer.from('Bearer '+token));}catch{}
+    }
+    if(!authorized){res.writeHead(403).end();return;}
+    void (async()=>{
+      const abort=new AbortController();
+      res.once('close',()=>abort.abort());
+      try{
+        const chunks=[];let bytes=0;
+        for await(const chunk of req){bytes+=chunk.length;if(bytes>65536)throw Error('INVALID_TASK');chunks.push(chunk);}
+        const task=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if(!validDshScheduledInput(task))throw Error('INVALID_TASK');
+        res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store'});
+        res.flushHeaders();
+        const emit=event=>{if(!abort.signal.aborted)res.write(JSON.stringify(event)+'\n');};
+        await executeDshScheduled(enableDshHost(),task,emit,abort.signal);
+        emit({type:'done'});
+      }catch(error){
+        if(!abort.signal.aborted){
+          if(!res.headersSent)res.writeHead(400,{'Content-Type':'application/x-ndjson'});
+          res.write(JSON.stringify({type:'error',reason:/^[A-Z_]+$/.test(error?.message)?error.message:'DSH_SCHEDULE_UNCONFIRMED'})+'\n');
+        }
+      }finally{if(!res.destroyed)res.end();}
+    })();
+    return;
   }
   const reminderRequest = !coordinator && req.method === 'GET' &&
     /^\/internal\/reminder-events\?after=(0|[1-9]\d{0,15})$/.exec(req.url ?? '');
@@ -386,6 +447,13 @@ const server = http.createServer((req, res) => {
     void readLocalReminderEvents(after).then((events) => {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ events }));
     }).catch(() => res.writeHead(503).end());
+    return;
+  }
+  const dshRequest=!coordinator&&req.method==='GET'&&/^\/internal\/dsh-events\?after=(0|[1-9]\d{0,15})$/.exec(req.url??'');
+  if(dshRequest){
+    const after=Number(dshRequest[1]);
+    if(req.headers.origin||!privatePeerAuthorized(req)||!Number.isSafeInteger(after)){res.writeHead(403).end();return;}
+    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({events:dshNotices.events.filter(e=>e.seq>after).slice(0,100)}));
     return;
   }
   if (!coordinator || !browserAuthorized(req)) {
@@ -680,6 +748,7 @@ function allowedFrame(msg) {
     parseQuotaGuardPeerSyncRequest(p, '6v') !== null;
   if (msg.method.startsWith('web/image/')) return isValidImageRpc(msg.method, p);
   if (msg.method.startsWith('web/attachment/')) return validDocumentUploadRpc(msg.method, p);
+  if (msg.method === 'web/pluginManage') return validPluginManagement(p,'codex');
   if (msg.method === 'web/pathResolve') return subset(p, ['text', 'hosts']) &&
     Object.keys(p).length === 2 && typeof p.text === 'string' &&
     p.text.length <= 12000 && p.hosts && typeof p.hosts === 'object' &&
@@ -1111,7 +1180,11 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
         });
       }
     }
-    if (msg.method.startsWith('web/attachment/') && !remotePeer) {
+    if (msg.method === 'web/pluginManage' && !remotePeer) {
+      void manageCodexPlugins(internalRequest,msg.params)
+        .then(result=>safeSend(JSON.stringify({id:msg.id,result})))
+        .catch(error=>safeSend(JSON.stringify({id:msg.id,error:{code:-32000,message:/^PLUGIN_[A-Z_]+$/.test(error?.message)?error.message:'PLUGIN_UNCONFIRMED'}})));
+    } else if (msg.method.startsWith('web/attachment/') && !remotePeer) {
       const method = documentUploadGatewayMethod(msg.method);
       void documents.handle(method, method === 'workspace/attachmentStart'
         ? { ...msg.params, kind: 'file' } : msg.params)
@@ -1250,15 +1323,28 @@ server.on('upgrade', (req, socket, head) => {
   if (currentConnections >= 12) { reject(socket, 429); return; }
   if (coordinator) {
     if (!browserAuthorized(req) || req.headers.origin !== config.origin ||
-        (url.pathname === '/api/connect'
+        (['/api/connect', '/api/dsh'].includes(url.pathname)
           ? !hostRegistry.has(url.searchParams.get('host')) || url.searchParams.size !== 1
           : url.pathname !== '/api/notifications')) { reject(socket); return; }
-  } else if (url.pathname !== '/peer' || !privatePeerAuthorized(req)) { reject(socket); return; }
+  } else if (!['/peer', '/peer/dsh'].includes(url.pathname) || url.searchParams.size !== 0 || !privatePeerAuthorized(req)) { reject(socket); return; }
   wss.handleUpgrade(req, socket, head, (client) => {
     currentConnections++;
     client.once('close', () => { currentConnections--; });
     if (coordinator && url.pathname === '/api/notifications') {
       notificationFeed.subscribe(client);
+      return;
+    }
+    if (url.pathname === '/api/dsh' || url.pathname === '/peer/dsh') {
+      const id = coordinator ? url.searchParams.get('host') : localHostId;
+      if (id !== localHostId) {
+        const host = hostRegistry.get(id);
+        const peerUrl = new URL(host.peerUrl);
+        peerUrl.pathname = '/peer/dsh';
+        relayDshPeer(client, peerUrl.href, host.credential);
+      } else {
+        try { void attachDshBrowser(client, enableDshHost(), dshProjectRoot, localHostId, publishDshVerified); }
+        catch { client.close(1011, 'DSH unavailable'); }
+      }
       return;
     }
     if (coordinator && url.pathname === '/api/connect' && url.searchParams.get('host') !== '6v') {
@@ -1269,6 +1355,18 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 server.listen(port, '127.0.0.1', () => { console.log('Web bridge mode=' + mode + ' listening on loopback port ' + port); });
+// Once opted in, the read-only monitor resumes independently of browser clients.
+if(existsSync(dshMonitorPath)){try{enableDshHost();}catch{/* Native Codex remains independent. */}}
+let dshStopping=false;
+async function stopBridge(){
+  if(dshStopping)return;
+  dshStopping=true;
+  await dshMonitor?.stop().catch(()=>{});
+  await dshHost?.stop().catch(()=>{});
+  process.exit(0);
+}
+process.once('SIGINT',()=>void stopBridge());
+process.once('SIGTERM',()=>void stopBridge());
 if (notificationFeed) {
   watchNativeCompletions(notificationFeed, '6v', 'ws://127.0.0.1:45891');
   for (const { id } of hostRegistry.list()) {
@@ -1296,7 +1394,14 @@ if (notificationFeed) {
         }
         notificationFeed.observeReminders(id, events);
       } catch { /* The persisted cursor lets a reconnect resume from the last event. */ }
-      finally { setTimeout(poll, 5000).unref(); }
+      finally {
+        if(!peer.primary)try{
+          const url=new URL('/internal/dsh-events',peer.peerUrl);url.protocol='http:';
+          const events=await readReminderEvents(url,peer.credential,notificationFeed.dshCursors[id]??0);
+          notificationFeed.observeDshBatch(id,events);
+        }catch{/* The DSH cursor is separate from reminders. */}
+        setTimeout(poll, 5000).unref();
+      }
     };
     void poll();
   }

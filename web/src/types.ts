@@ -7,6 +7,7 @@ export type ConversationStatus = 'idle' | 'running' | 'unread';
 export type Role = 'user' | 'assistant';
 
 export type Message = {
+  nativeEndSeq?: number;
   id: string;
   role: Role;
   content: string;
@@ -42,6 +43,7 @@ export type Message = {
 };
 
 export type Conversation = {
+  backend?: 'codex' | 'dsh';
   id: string;
   hostId: HostId;
   project: string | null;

@@ -20,13 +20,17 @@ const hhmm = (h: unknown, m: unknown): boolean =>
 export function validateTaskInput(value: unknown): NamedTaskInput {
   if (!plain(value) || !plain(value.schedule)) throw new Error('INVALID_TASK');
   const accepted = ['name', 'prompt', 'projectId', 'schedule', 'timeZone',
-    'conversationMode', 'threadId', 'model', 'modelMode', 'effort', 'permissionMode', 'workspaceMode'];
+    'conversationMode', 'threadId', 'model', 'modelMode', 'backend', 'effort', 'permissionMode', 'workspaceMode'];
   if (Object.keys(value).some((key) => !accepted.includes(key))) throw new Error('INVALID_TASK');
   const reminder = value.modelMode === 'none';
+  const dsh = value.backend === 'dsh';
   if ((value.name !== undefined && value.name !== '' && !str(value.name, 80)) ||
       !str(value.prompt, 12000) || !value.prompt.trim() ||
       (!str(value.projectId, 200) && !(reminder && value.projectId === '')) ||
       !str(value.timeZone, 100) ||
+      (value.backend !== undefined && !['codex','dsh'].includes(String(value.backend))) ||
+      (reminder && dsh) ||
+      (!reminder && value.threadId !== null && (dsh ? !/^session-[a-f0-9-]{36}$/i.test(String(value.threadId)) : /^session-/i.test(String(value.threadId)))) ||
       (value.modelMode !== undefined && value.modelMode !== 'default' && !reminder) ||
       (reminder && (value.model !== null || value.effort !== null || value.threadId !== null ||
         value.conversationMode !== 'new' || value.workspaceMode !== 'project' ||
@@ -35,7 +39,7 @@ export function validateTaskInput(value: unknown): NamedTaskInput {
       !['project', 'worktree'].includes(String(value.workspaceMode)) ||
       !['read-only', 'workspace-write'].includes(String(value.permissionMode)) ||
       !(value.threadId === null || str(value.threadId, 200)) ||
-      !(value.model === null || str(value.model, 100)) ||
+      !(value.model === null || str(value.model, dsh ? 512 : 100)) ||
       !(value.effort === null || str(value.effort, 40)) ||
       (value.conversationMode === 'new' && value.threadId !== null)) {
     throw new Error('INVALID_TASK');

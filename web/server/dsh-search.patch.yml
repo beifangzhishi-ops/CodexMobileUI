@@ -1,0 +1,4 @@
+- id: session-query-sqlite
+  config:
+    path: ':memory:'
+    openAt: first-search

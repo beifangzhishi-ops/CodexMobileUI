@@ -15,6 +15,7 @@ export type TaskInput = {
   conversationMode: 'new' | 'resume';
   threadId: string | null;
   modelMode?: 'default' | 'none';
+  backend?: 'codex' | 'dsh';
   model: string | null;
   effort: string | null;
   permissionMode: 'read-only' | 'workspace-write';

@@ -10,8 +10,11 @@ type Props = {
   initialReminder?: { taskId: string; runId: string };
   projects: readonly NativeProject[];
   models: Record<HostId, NativeModel[]>;
+  dshModels: Record<HostId, NativeModel[]>;
+  dshStatus: Record<HostId, string>;
+  enableDsh:()=>void;
   status: Record<HostId, 'connecting' | 'online' | 'offline'>;
-  request: (host: HostId, method: string, params: Record<string, unknown>) => Promise<unknown>;
+  request: (host: HostId, method: string, params: Record<string, unknown>,timeout?:number) => Promise<unknown>;
   onOpenThread: (host: HostId, threadId: string) => void;
   onNewChat: () => void;
 };
@@ -56,7 +59,7 @@ const scheduleLabel = (s: TaskSchedule) => {
   return time;
 };
 
-export function AutomationView({ hosts, initialHost, initialReminder, projects, models, status,
+export function AutomationView({ hosts, initialHost, initialReminder, projects, models, status,dshModels,dshStatus,enableDsh,
   request, onOpenThread, onNewChat }: Props) {
   const [host, setHost] = useState<HostId>(initialHost);
   const [mode, setMode] = useState<Mode>('list');
@@ -83,16 +86,16 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
       b.updatedAt.localeCompare(a.updatedAt));
   const inbox = hosts.flatMap(({ id }) => rows[id]?.inbox ?? [])
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-  const ownerLabel = (task: OwnedTask) => [hostName(task.hostId), task.projectId &&
+  const ownerLabel = (task: OwnedTask) => [hostName(task.hostId),task.backend==='dsh'?'DSH':'Codex', task.projectId &&
     projects.find((p) => p.hostId === task.hostId && p.id === task.projectId)?.name]
     .filter(Boolean).join(' · ');
   const hostProjects = projects.filter((project) => project.hostId === host);
-  const hostModels = models[host] ?? [];
+  const hostModels = (draft.backend==='dsh'?dshModels:models)[host] ?? [];
   const draftModel = hostModels.find((model) => modelValue(model) === draft.model);
-  const selectedModel = hostModels.find((model) => modelValue(model) === selected?.model);
+  const selectedModel = (selected?.backend==='dsh'?dshModels:models)[selected?.hostId??host]?.find((model) => modelValue(model) === selected?.model);
   const reminder = draft.modelMode === 'none';
   const call = useCallback((target: HostId, method: string, params: Record<string, unknown> = {}) =>
-    request(target, 'web/automation', { method, params }), [request]);
+    request(target, 'web/automation', { method, params },['automation/create','automation/update'].includes(method)?190000:undefined), [request]);
 
   const refresh = useCallback(async () => {
     const version = ++refreshVersion.current;
@@ -169,9 +172,10 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
     const value = task ?? defaultInput(projects.find((p) => p.hostId === target)?.id ?? '');
     const s = value.schedule;
     setSelected(task ?? null);
+    if(value.backend==='dsh')enableDsh();
     setDraft({ name: value.name, prompt: value.prompt, projectId: value.projectId,
       schedule: s, timeZone: value.timeZone, conversationMode: value.conversationMode,
-      threadId: value.threadId, model: value.model, modelMode: value.modelMode, effort: value.effort,
+      threadId: value.threadId, model: value.model, modelMode: value.modelMode, backend:value.backend??'codex', effort: value.effort,
       permissionMode: value.permissionMode, workspaceMode: value.workspaceMode });
     if ('hour' in s) setClock(String(s.hour).padStart(2, '0') + ':' + String(s.minute).padStart(2, '0'));
     else if (s.kind === 'hourly') setClock('09:' + String(s.minute).padStart(2, '0'));
@@ -214,7 +218,7 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
     }
     const task: TaskInput = { ...draft, name: taskName(draft.name, draft.prompt), schedule, modelMode: 'default',
       prompt: draft.prompt.trim(), ...(reminder && {
-        modelMode: 'none', projectId: '', prompt: draft.prompt, threadId: null, model: null, effort: null,
+        modelMode: 'none', backend:'codex', projectId: '', prompt: draft.prompt, threadId: null, model: null, effort: null,
         conversationMode: 'new', permissionMode: 'read-only', workspaceMode: 'project',
       }) };
     void mutate(saveHost, selected ? 'automation/update' : 'automation/create',
@@ -288,9 +292,12 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
         }}>
         {hosts.map(({ id, displayName }) => <option key={id} value={id}>{displayName}</option>)}
       </select></label>}
+      {!reminder&&<label>Agent<select value={draft.backend??'codex'} disabled={busy||!!draft.threadId} onChange={e=>{const backend=e.target.value as 'codex'|'dsh';if(backend==='dsh')enableDsh();setDraft(old=>({...old,backend,model:null,effort:null,threadId:null}));}}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>}
+      {draft.backend==='dsh'&&!reminder&&dshStatus[host]!=='online'&&<p role="status">DSH 尚未连接</p>}
       <label>模型<select value={reminder ? reminderOption : draft.model ?? ''} disabled={busy} onChange={(event) => {
         const value = event.target.value;
         setDraft((old) => ({ ...old, modelMode: value === reminderOption ? 'none' : 'default',
+          ...(value===reminderOption?{backend:'codex' as const}:{}),
           model: value === reminderOption ? null : value || null, effort: null }));
       }}>
         <option value="">默认模型</option>

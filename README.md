@@ -17,6 +17,8 @@ native-client and quota-protection limitations.
 - File and image attachments, private file previews, inline Visualize components, notifications and quota indicators.
 - Android WebView reuses the shared web interface; Windows users use a browser. The standalone EXE line was retired on 2026-11-27.
 
+- The DSH integration branch adds DeepSeek Harness as an independent native backend in the same chat interface, including shared task scheduling, plugin management and file delivery. See [DSH integration and validation](docs/dsh-integration.md). Live model and release acceptance remain pending.
+
 ## Getting started
 
 This is a source repository, not a hosted Codex service. You need your own Windows host, a compatible Codex App Server, your own Codex authentication and a private network. The Android and browser clients connect to a Coordinator you operate yourself; do not expose it to the public internet.
