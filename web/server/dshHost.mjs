@@ -99,7 +99,7 @@ export class DshHost {
   #lease = null;
   #releasing = null;
   #stopping = false;
-  constructor({ root = process.cwd(), local = process.env.LOCALAPPDATA, prepare = prepareDshRuntime, spawnProcess = spawn } = {}) {
+  constructor({ root = process.cwd(), local = process.env.LOCALAPPDATA, prepare = prepareDshRuntime, spawnProcess = spawn, openBrowser = false } = {}) {
     if (!local) throw Error('DSH_LOCALAPPDATA_MISSING');
     this.root = resolve(root);
     this.source = join(local, 'Programs', 'DeepSeek Harness');
@@ -108,6 +108,7 @@ export class DshHost {
     this.lock = join(this.root, '.state', 'dsh-host.lock');
     this.prepare = prepare;
     this.spawnProcess = spawnProcess;
+    this.openBrowser = openBrowser;
   }
   async #acquire() {
     await mkdir(join(this.root, '.state'), { recursive: true });
@@ -161,7 +162,7 @@ export class DshHost {
       if ((await lstat(agents)).isSymbolicLink()) throw Error('DSH_HOME_INVALID');
       const child = this.spawnProcess(join(directory, EXE), [
         '--expose-internals', join(directory, ...CLI), '--profile', 'web', '--patch', SEARCH_PATCH,
-        '--host', '127.0.0.1', '--port', '0', '--no-open',
+        '--host', '127.0.0.1', '--port', '0', ...(this.openBrowser ? [] : ['--no-open']),
       ], {
         cwd: this.root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: this.home, DSH_AGENTS_HOME: agents },
