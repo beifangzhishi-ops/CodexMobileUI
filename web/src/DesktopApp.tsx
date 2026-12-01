@@ -38,7 +38,7 @@ import { ProjectCreateDialog } from './ProjectCreateDialog';
 import { AutomationView } from './AutomationView';
 import { useAutomationSync } from './automationSync';
 import { useBrowserNotifications } from './useBrowserNotifications';
-import { useWorkbench, WorkbenchSettings, RuleEditor, belongs, targetKey, type WorkbenchProject } from './WorkbenchProjects';
+import { useWorkbench, WorkbenchCreateDialog, WorkbenchSettings, RuleEditor, belongs, targetKey, type WorkbenchProject } from './WorkbenchProjects';
 import { SettingsView } from './SettingsView';
 import { PublicationPreview, type PublicationTarget } from './PublicationPreview';
 import { ImageViewerSaveActions } from './ImageViewerSaveActions';
@@ -199,8 +199,6 @@ export default function DesktopApp() {
   const [globalRulesBackend,setGlobalRulesBackend]=useState<AgentBackend>('codex');
   const [workbenchError,setWorkbenchError]=useState('');
   const [workbenchCreate,setWorkbenchCreate]=useState(false);
-  const [workbenchName,setWorkbenchName]=useState('');
-  const [workbenchBusy,setWorkbenchBusy]=useState(false);
   const [lastTargets,setLastTargets]=useState<Record<string,string>>(()=>{try{return JSON.parse(localStorage.getItem('mobileui:workbench-targets')??'{}')??{};}catch{return {};}});
   useEffect(()=>{try{localStorage.setItem('mobileui:workbench-targets',JSON.stringify(lastTargets));}catch{}},[lastTargets]);
   const [nativeCreateBackend,setNativeCreateBackend]=useState<AgentBackend>('codex');
@@ -1595,14 +1593,6 @@ export default function DesktopApp() {
     if(targets.length===1){launchWorkbench(p,targets[0]);return;}
     setWorkbenchTarget(p.id);
   }
-  async function addWorkbench(){
-    const name=workbenchName.trim();
-    if(!name||workbenchBusy)return;
-    setWorkbenchBusy(true);
-    const id='wb-'+crypto.randomUUID();
-    try{await workbench.mutate({action:'put',project:{id,name,members:[],defaultTarget:null}});setWorkbenchSettings(id);setWorkbenchError('');setWorkbenchCreate(false);setWorkbenchName('');}
-    catch(e){setWorkbenchError(String(e));}finally{setWorkbenchBusy(false);}
-  }
   function workbenchRow(p:WorkbenchProject){
     const key='workbench:'+p.id,expanded=openedProjects.includes(key);
     const children=sidebarConversations.filter(item=>!item.archived&&!pinnedIds.includes(conversationKey(item.hostId,item.id))&&
@@ -2346,12 +2336,9 @@ export default function DesktopApp() {
       drafts={sideDrafts} setDraft={setSideDraft} initialSelection={sideInitialSelection}
       onClose={() => setSidePanelFor(null)}/>}
 
-    {workbenchCreate&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true">
-      <header><strong>创建工作台项目</strong><button disabled={workbenchBusy} onClick={()=>setWorkbenchCreate(false)}><X size={20}/></button></header>
-      <label>名称<input autoFocus maxLength={80} value={workbenchName} onChange={e=>setWorkbenchName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing)void addWorkbench();}}/></label>
-      {workbenchError&&<p role="alert">{workbenchError}</p>}
-      <footer><button disabled={!workbenchName.trim()||workbenchBusy||!workbench.loaded} onClick={()=>void addWorkbench()}>创建</button></footer>
-    </section></div>}
+    {workbenchCreate&&<WorkbenchCreateDialog projects={projects} snapshot={workbench.data} loaded={workbench.loaded}
+      initialBackend={currentBackend} mutate={workbench.mutate} onClose={()=>setWorkbenchCreate(false)}
+      onCreated={id=>{setWorkbenchCreate(false);setWorkbenchError('');setWorkbenchSettings(id);setOpenedProjects(old=>old.includes('workbench:'+id)?old:[...old,'workbench:'+id]);}}/>}
     {currentWorkbenchSettings&&!projectCreateOpen&&<WorkbenchSettings key={currentWorkbenchSettings.id} project={currentWorkbenchSettings} snapshot={workbench.data} projects={projects} mutate={workbench.mutate} onClose={()=>setWorkbenchSettings(null)} onCreateNative={backend=>{setNativeCreateBackend(backend);setProjectCreateOpen(true);}}/>}
     {currentWorkbenchTarget&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true">
       <header><strong>{currentWorkbenchTarget.name} · 新建对话</strong><button onClick={()=>setWorkbenchTarget(null)}><X size={20}/></button></header>

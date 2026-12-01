@@ -115,3 +115,12 @@ test('physical alias across workbench groups blocks automatic and manual writes'
   await assert.rejects(f.store.mutate({revision:s.revision,action:'resolve',key:'wb-test',stamp:s.rules['wb-test'].stamp,text:left}),/RULES_DUPLICATE/);
   assert.equal(f.writes.length,0);
 });
+
+test('a new workbench requires a native project; existing groups may be unlinked',async t=>{
+  const f=await fixture(t);
+  const empty={id:'wb-empty',name:'Empty',members:[],defaultTarget:null};
+  await assert.rejects(f.store.mutate({revision:1,action:'put',project:empty}),/WORKBENCH_MEMBER_REQUIRED/);
+  assert.equal((await f.store.read()).projects.length,1);
+  await f.store.mutate({revision:1,action:'put',project:{...f.project,members:[],defaultTarget:null}});
+  assert.deepEqual((await f.store.read()).projects[0].members,[]);
+});

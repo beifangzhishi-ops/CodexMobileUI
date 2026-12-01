@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { X, Plus, Trash2, ArrowUp, ArrowDown, Save, RefreshCw } from 'lucide-react';
+import { X, Plus, Trash2, ArrowUp, ArrowDown, Save, RefreshCw, Check } from 'lucide-react';
 import type { NativeProject } from './nativeProtocol';
 import type { AgentBackend } from './dshProtocol';
+import { displayedProjectName, validProjectName } from './ProjectCreateDialog';
 
 export type Member={hostId:string;projectId:string;backends:AgentBackend[]};
 export type WorkbenchProject={id:string;name:string;members:Member[];defaultTarget:string|null};
@@ -32,6 +33,50 @@ export function useWorkbench(){
   return {data,loaded,mutate};
 }
 type Mutation=(body:Record<string,unknown>)=>Promise<WorkbenchSnapshot>;
+export function WorkbenchCreateDialog({projects,snapshot,loaded,initialBackend,mutate,onCreated,onClose}:{
+  projects:NativeProject[];snapshot:WorkbenchSnapshot;loaded:boolean;initialBackend:AgentBackend;
+  mutate:Mutation;onCreated:(id:string)=>void;onClose:()=>void;
+}){
+  const [selection,setSelection]=useState('');
+  const [backend,setBackend]=useState<AgentBackend>(initialBackend);
+  const [override,setOverride]=useState<string|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const id=useRef<string|null>(null);
+  const inFlight=useRef(false);
+  const occupied=new Set(snapshot.projects.flatMap(p=>p.members.map(m=>JSON.stringify([m.hostId,m.projectId]))));
+  const available=projects.filter(p=>!occupied.has(JSON.stringify([p.hostId,p.id])));
+  const selected=available.find(p=>JSON.stringify([p.hostId,p.id])===selection);
+  const name=displayedProjectName(selected?.name??'',override);
+  const canCreate=loaded&&!!selected&&validProjectName(name)&&!busy;
+  async function create(){
+    if(!canCreate||!selected||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setError('');
+    const projectId=id.current??(id.current='wb-'+crypto.randomUUID());
+    const member:Member={hostId:selected.hostId,projectId:selected.id,backends:[backend]};
+    try{
+      await mutate({action:'put',project:{id:projectId,name:name.trim(),members:[member],defaultTarget:targetKey(member,backend)}});
+      onCreated(projectId);
+    }catch(e){setError(String(e));}
+    finally{inFlight.current=false;setBusy(false);}
+  }
+  return <div className="modal-backdrop settings-backdrop"><section className="shared-settings workbench-create" role="dialog" aria-modal="true" aria-label="创建工作台项目">
+    <header><strong>创建工作台项目</strong><button aria-label="关闭" disabled={busy} onClick={onClose}><X size={20}/></button></header>
+    <label>已有项目<select aria-label="已有项目" autoFocus required disabled={!loaded||busy} value={selection} onChange={e=>{setSelection(e.target.value);setOverride(old=>old===''?null:old);setError('');}}>
+      <option value="">选择已有项目</option>
+      {available.map(p=><option key={JSON.stringify([p.hostId,p.id])} value={JSON.stringify([p.hostId,p.id])}>{p.hostId} · {p.name}</option>)}
+    </select></label>
+    {!loaded?<p role="status">正在读取项目关联…</p>:!available.length?<p role="status">没有可关联的已有项目，请先创建原生项目或解除已有的关联。</p>:null}
+    {selected?.roots[0]&&<div className="shared-settings-path" title={selected.roots[0]}>{selected.roots[0]}</div>}
+    <label>Agent<select aria-label="Agent" value={backend} disabled={busy||!selected} onChange={e=>setBackend(e.target.value as AgentBackend)}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
+    <label>项目名称<input aria-label="项目名称" value={selected?name:''} disabled={busy||!selected} placeholder="选择项目后自动填充"
+      aria-invalid={!!selected&&!validProjectName(name)} onChange={e=>setOverride(e.target.value)} onBlur={()=>setOverride(old=>old===''?null:old)}
+      onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing)void create();}}/></label>
+    {selected&&name!==selected.name&&<button disabled={busy} onClick={()=>setOverride(null)}>恢复原项目名称</button>}
+    {error&&<p role="alert">{error}</p>}
+    <footer><button disabled={busy} onClick={onClose}>取消</button><button disabled={!canCreate} onClick={()=>void create()}><Check size={16}/>{busy?'创建中…':'创建'}</button></footer>
+  </section></div>;
+}
 const labels:Record<string,string>={synced:'已同步',pending:'待同步',offline:'等待连接',conflict:'需要合并',duplicate:'规则文件被多个项目关联'};
 export function RuleEditor({ruleKey,snapshot,mutate}:{ruleKey:string;snapshot:WorkbenchSnapshot;mutate:Mutation}){
   const rule=snapshot.rules[ruleKey];

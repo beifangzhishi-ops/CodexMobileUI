@@ -70,7 +70,7 @@ export class WorkbenchStore {
       if (!body || body.revision!==this.state.revision) throw Error('WORKBENCH_CONFLICT');
       if (body.action==='put') {
         const p=body.project;
-        if(!p||!workbenchId(p.id)||typeof p.name!=='string'||!p.name.trim()||p.name.length>80||
+        if(!p||!workbenchId(p.id)||typeof p.name!=='string'||!p.name.trim()||Array.from(p.name.trim()).length>80||/[\x00-\x1f]/.test(p.name.trim())||
           !Array.isArray(p.members)||p.members.length>64||p.members.some(m=>!m||!this.hosts().includes(m.hostId)||!id(m.projectId)||
           !Array.isArray(m.backends)||!m.backends.length||m.backends.some(b=>!backend(b))||new Set(m.backends).size!==m.backends.length))throw Error('WORKBENCH_INVALID');
         const keys=p.members.map(memberKey);
@@ -78,7 +78,7 @@ export class WorkbenchStore {
         const next={id:p.id,name:p.name.trim(),members:p.members.map(m=>({hostId:m.hostId,projectId:m.projectId,backends:m.backends})),
           defaultTarget: typeof p.defaultTarget==='string'&&p.members.some(m=>m.backends.some(b=>JSON.stringify([m.hostId,m.projectId,b])===p.defaultTarget))?p.defaultTarget:null};
         const index=this.state.projects.findIndex(x=>x.id===p.id);
-        if(index<0){if(this.state.projects.length>=100)throw Error('WORKBENCH_LIMIT');this.state.projects.push(next);}else this.state.projects[index]=next;
+        if(index<0){if(!next.members.length)throw Error('WORKBENCH_MEMBER_REQUIRED');if(this.state.projects.length>=100)throw Error('WORKBENCH_LIMIT');this.state.projects.push(next);}else this.state.projects[index]=next;
         delete this.status[p.id];
       } else if(body.action==='delete'&&workbenchId(body.id)){
         this.state.projects=this.state.projects.filter(p=>p.id!==body.id);delete this.state.rules[body.id];delete this.status[body.id];

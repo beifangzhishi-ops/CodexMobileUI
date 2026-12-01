@@ -187,6 +187,31 @@ try {
     await screenshot(workbenchPage,resolve(screenshotDir,'workbench-desktop.png'));
   } finally {workbenchPage.close();}
 
+  const createPage=await page(`http://127.0.0.1:${webPort}/tests/fixtures/workbench.chromium.html?create`);
+  try{
+    await waitUntil(()=>createPage.evaluate('!!document.querySelector(".workbench-create")'),'workbench creation');
+    const get=expression=>createPage.evaluate(expression);
+    assert.equal(await get('document.querySelector(".workbench-create footer button:last-child").disabled'),true);
+    assert.equal(await get('document.querySelector(".workbench-create input").disabled'),true);
+    assert.equal(await get('document.querySelector(".workbench-create select").options.length'),3,'only unassociated existing projects');
+    const selectProject=async index=>get(`(()=>{const el=document.querySelector(".workbench-create select");el.selectedIndex=${index};el.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
+    await selectProject(1);
+    await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Existing Alpha"'),'automatic name');
+    await selectProject(2);
+    await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Existing Beta"'),'automatic name follows selection');
+    await get(`(()=>{const el=document.querySelector(".workbench-create input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,"Renamed Beta");el.dispatchEvent(new Event("input",{bubbles:true}));return true})()`);
+    await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Renamed Beta"'),'editable name');
+    await createPage.command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    const dimensions=await get('({width:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth})');
+    assert.ok(dimensions.scrollWidth<=dimensions.width,JSON.stringify(dimensions));
+    await screenshot(createPage,resolve(screenshotDir,'workbench-create-narrow.png'));
+    await click(createPage,'.workbench-create footer button:last-child');
+    await waitUntil(()=>get('!!document.querySelector("#created-workbench").dataset.id'),'workbench creation acknowledgement');
+    const body=JSON.parse(await get('document.querySelector("#created-workbench").textContent'));
+    assert.equal(body.project.name,'Renamed Beta');
+    assert.deepEqual(body.project.members,[{hostId:'noha',projectId:'d',backends:['codex']}]);
+  }finally{createPage.close();}
+
   const activityPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/subagent-activity.chromium.html`);
   try {
     const status = () => activityPage.evaluate(`document.querySelector('.subagent-lifecycle')?.textContent ?? ''`);
