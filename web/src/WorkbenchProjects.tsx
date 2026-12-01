@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { X, Plus, Trash2, ArrowUp, ArrowDown, Save, RefreshCw, Check } from 'lucide-react';
+import { X, Plus, Trash2, ArrowUp, ArrowDown, Save, RefreshCw, Check, ChevronDown } from 'lucide-react';
 import type { NativeProject } from './nativeProtocol';
-import type { AgentBackend } from './dshProtocol';
+import { isDshSession, type AgentBackend } from './dshProtocol';
+import { PROJECT_THREAD_PREVIEW_LIMIT, nextProjectThreadLimit } from './projectThreadVisibility';
 import { displayedProjectName, validProjectName } from './ProjectCreateDialog';
 
 export type Member={hostId:string;projectId:string;backends:AgentBackend[]};
@@ -13,11 +14,47 @@ export const belongs=(p:WorkbenchProject,host:string,project:string|null,b:Agent
 // Native directory records are shared by the two Harnesses. Membership is not.
 export const agentProjectKey=(hostId:string,projectId:string,backend:AgentBackend)=>JSON.stringify([hostId,projectId,backend]);
 const harnessLabel=(backend:AgentBackend)=>backend==='dsh'?'DSH':'Codex';
-export function availableAgentProjects(projects:NativeProject[],groups:WorkbenchProject[]){
+type ActivityRow={id:string;hostId:string;project:string|null;updatedAt:number};
+export type ProjectActivity=ReadonlyMap<string,number>;
+const noActivity:ProjectActivity=new Map();
+export function projectActivity(conversations:readonly ActivityRow[]):ProjectActivity{
+  const latest=new Map<string,number>();
+  for(const item of conversations){
+    if(!item.project||!Number.isFinite(item.updatedAt))continue;
+    const key=agentProjectKey(item.hostId,item.project,isDshSession(item.id)?'dsh':'codex');
+    latest.set(key,Math.max(latest.get(key)??0,item.updatedAt));
+  }
+  return latest;
+}
+function recentFirst<T extends {key:string}>(items:T[],activity:ProjectActivity):T[]{
+  return items.sort((a,b)=>(activity.get(b.key)??0)-(activity.get(a.key)??0));
+}
+export function availableAgentProjects(projects:NativeProject[],groups:WorkbenchProject[],activity:ProjectActivity=noActivity){
   const occupied=new Set(groups.flatMap(p=>p.members.flatMap(m=>m.backends.map(b=>targetKey(m,b)))));
-  return projects.flatMap(project=>(['codex','dsh'] as const).map(backend=>({
+  return recentFirst(projects.flatMap(project=>(['codex','dsh'] as const).map(backend=>({
     project,backend,key:agentProjectKey(project.hostId,project.id,backend),
-  }))).filter(item=>!occupied.has(item.key));
+  }))).filter(item=>!occupied.has(item.key)),activity);
+}
+type AgentChoice=ReturnType<typeof availableAgentProjects>[number];
+const choiceLabel=({project,backend}:AgentChoice)=>project.hostId+' · '+harnessLabel(backend)+' · '+project.name;
+function AgentProjectPicker({choices,value,onChange,disabled,label}:{choices:AgentChoice[];value:string;onChange:(key:string)=>void;disabled:boolean;label:string}){
+  const [open,setOpen]=useState(false);
+  const [limit,setLimit]=useState(PROJECT_THREAD_PREVIEW_LIMIT);
+  const selected=choices.find(p=>p.key===value);
+  return <div className="workbench-picker">
+    <div className="workbench-picker-header"><span>{label}</span>
+      <button type="button" className="workbench-picker-toggle" aria-label={label} aria-expanded={open&&!disabled} disabled={disabled||!choices.length}
+        title={selected?choiceLabel(selected):'选择项目'} onClick={()=>{setOpen(v=>!v);setLimit(PROJECT_THREAD_PREVIEW_LIMIT);}}>
+        <span>{selected?choiceLabel(selected):'选择项目'}</span><ChevronDown size={15}/>
+      </button></div>
+    {open&&!disabled&&<div className="workbench-picker-list">
+      {choices.slice(0,limit).map(choice=><button type="button" className="workbench-picker-option" key={choice.key} data-project-key={choice.key}
+        aria-pressed={choice.key===value} title={choiceLabel(choice)} onClick={()=>{onChange(choice.key);setOpen(false);}}>
+        <span>{choiceLabel(choice)}</span>{choice.key===value&&<Check size={14}/>}
+      </button>)}
+      {choices.length>limit&&<button type="button" className="workbench-picker-more project-thread-toggle" onClick={()=>setLimit(n=>nextProjectThreadLimit(n,choices.length))}>加载更多（{choices.length-limit}）</button>}
+    </div>}
+  </div>;
 }
 export async function workbenchRequest(body?:Record<string,unknown>):Promise<WorkbenchSnapshot>{
   const res=await fetch('/api/workbench',body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'}:{cache:'no-store'});
@@ -42,8 +79,8 @@ export function useWorkbench(){
   return {data,loaded,mutate};
 }
 type Mutation=(body:Record<string,unknown>)=>Promise<WorkbenchSnapshot>;
-export function WorkbenchCreateDialog({projects,snapshot,loaded,mutate,onCreated,onClose}:{
-  projects:NativeProject[];snapshot:WorkbenchSnapshot;loaded:boolean;
+export function WorkbenchCreateDialog({projects,snapshot,loaded,mutate,onCreated,onClose,activity=noActivity}:{
+  projects:NativeProject[];snapshot:WorkbenchSnapshot;loaded:boolean;activity?:ProjectActivity;
   mutate:Mutation;onCreated:(id:string)=>void;onClose:()=>void;
 }){
   const [selection,setSelection]=useState('');
@@ -52,7 +89,7 @@ export function WorkbenchCreateDialog({projects,snapshot,loaded,mutate,onCreated
   const [error,setError]=useState('');
   const id=useRef<string|null>(null);
   const inFlight=useRef(false);
-  const available=availableAgentProjects(projects,snapshot.projects);
+  const available=availableAgentProjects(projects,snapshot.projects,activity);
   const selected=available.find(p=>p.key===selection);
   const name=displayedProjectName(selected?.project.name??'',override);
   const canCreate=loaded&&!!selected&&validProjectName(name)&&!busy;
@@ -69,10 +106,8 @@ export function WorkbenchCreateDialog({projects,snapshot,loaded,mutate,onCreated
   }
   return <div className="modal-backdrop settings-backdrop"><section className="shared-settings workbench-create" role="dialog" aria-modal="true" aria-label="创建工作台项目">
     <header><strong>创建工作台项目</strong><button aria-label="关闭" disabled={busy} onClick={onClose}><X size={20}/></button></header>
-    <label>Agent 项目<select aria-label="已有 Agent 项目" autoFocus required disabled={!loaded||busy} value={selection} onChange={e=>{setSelection(e.target.value);setOverride(old=>old===''?null:old);setError('');}}>
-      <option value="">选择已有 Agent 项目</option>
-      {available.map(({project:p,backend,key})=><option key={key} value={key}>{p.hostId} · {harnessLabel(backend)} · {p.name}</option>)}
-    </select></label>
+    <AgentProjectPicker choices={available} value={selection} disabled={!loaded||busy} label="已有 Agent 项目"
+      onChange={key=>{setSelection(key);setOverride(old=>old===''?null:old);setError('');}}/>
     {!loaded?<p role="status">正在读取项目关联…</p>:!available.length?<p role="status">没有可关联的已有项目，请先创建原生项目或解除已有的关联。</p>:null}
     {selected?.project.roots[0]&&<div className="shared-settings-path" title={selected.project.roots[0]}>{selected.project.roots[0]}</div>}
     <label>项目名称<input aria-label="项目名称" value={selected?name:''} disabled={busy||!selected} placeholder="选择项目后自动填充"
@@ -111,18 +146,20 @@ export function RuleEditor({ruleKey,snapshot,mutate}:{ruleKey:string;snapshot:Wo
     <footer><button disabled={!edit||busy} onClick={()=>setEdit(null)}><RefreshCw size={16}/>重置</button><button disabled={!edit||!canEdit||busy||edit.stamp!==rule?.stamp} onClick={()=>void save()}><Save size={16}/>保存并同步</button></footer>
   </div>;
 }
-export function WorkbenchSettings({project,snapshot,projects,mutate,onClose,onCreateNative,onAssociationSaved}:{project:WorkbenchProject;snapshot:WorkbenchSnapshot;projects:NativeProject[];mutate:Mutation;onClose:()=>void;onCreateNative:(backend:AgentBackend)=>void;onAssociationSaved:()=>void}){
+export function WorkbenchSettings({project,snapshot,projects,mutate,onClose,onCreateNative,onAssociationSaved,activity=noActivity}:{project:WorkbenchProject;snapshot:WorkbenchSnapshot;projects:NativeProject[];mutate:Mutation;onClose:()=>void;onCreateNative:(backend:AgentBackend)=>void;onAssociationSaved:()=>void;activity?:ProjectActivity}){
   const [draft,setDraft]=useState(project);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [selection,setSelection]=useState('');
+  const [memberLimit,setMemberLimit]=useState(PROJECT_THREAD_PREVIEW_LIMIT);
   const base=useRef(project);
   const dirty=JSON.stringify(draft)!==JSON.stringify(base.current);
   const stale=JSON.stringify(project)!==JSON.stringify(base.current);
   useEffect(()=>{
     if(!dirty&&stale){base.current=project;setDraft(project);}
   },[project,dirty,stale]);
-  const available=availableAgentProjects(projects,[...snapshot.projects.filter(p=>p.id!==project.id),draft]);
+  const available=availableAgentProjects(projects,[...snapshot.projects.filter(p=>p.id!==project.id),draft],activity);
+  const members=recentFirst(draft.members.flatMap(m=>m.backends.map(b=>({m,b,key:targetKey(m,b)}))),activity);
   const selected=available.find(p=>p.key===selection);
   const close=()=>{if(!dirty||window.confirm('放弃未保存的修改？'))onClose();};
   const save=async(body:Record<string,unknown>,closeAfter=false)=>{
@@ -152,11 +189,18 @@ export function WorkbenchSettings({project,snapshot,projects,mutate,onClose,onCr
     <header><strong>工作台项目设置</strong><button onClick={close}><X size={20}/></button></header>
     <label>项目名称<input value={draft.name} maxLength={80} onChange={e=>setDraft({...draft,name:e.target.value})}/></label>
     <hr/><strong>Agent 项目</strong>
-    {draft.members.flatMap(m=>m.backends.map(b=><div className="workbench-member" key={targetKey(m,b)}>
-      <span>{projects.find(p=>p.id===m.projectId&&p.hostId===m.hostId)?.name??m.projectId}<small>{m.hostId} · {b==='dsh'?'DSH':'Codex'}</small></span>
-      <button title="解除关联" onClick={()=>setDraft({...draft,members:draft.members.map(x=>x===m?{...x,backends:x.backends.filter(y=>y!==b)}:x).filter(x=>x.backends.length)})}><Trash2 size={16}/></button>
-    </div>))}
-    <label>关联已有 Agent 项目<select aria-label="关联已有 Agent 项目" value={selected?.key??''} disabled={busy} onChange={e=>setSelection(e.target.value)}><option value="">选择项目</option>{available.map(({project:p,backend,key})=><option key={key} value={key}>{p.hostId} · {harnessLabel(backend)} · {p.name}</option>)}</select></label>
+    <div className="workbench-member-list">
+      {members.slice(0,memberLimit).map(({m,b,key})=>{
+        const name=projects.find(p=>p.id===m.projectId&&p.hostId===m.hostId)?.name??m.projectId;
+        const label=m.hostId+' · '+harnessLabel(b)+' · '+name;
+        return <div className="workbench-member" key={key} data-project-key={key}>
+          <span title={label}>{label}</span>
+          <button title="解除关联" aria-label={'解除关联 '+label} disabled={busy} onClick={()=>setDraft({...draft,members:draft.members.map(x=>x===m?{...x,backends:x.backends.filter(y=>y!==b)}:x).filter(x=>x.backends.length)})}><Trash2 size={15}/></button>
+        </div>;
+      })}
+      {members.length>memberLimit&&<button type="button" className="workbench-member-more project-thread-toggle" onClick={()=>setMemberLimit(n=>nextProjectThreadLimit(n,members.length))}>加载更多（{members.length-memberLimit}）</button>}
+    </div>
+    <AgentProjectPicker choices={available} value={selection} disabled={busy} label="关联已有 Agent 项目" onChange={setSelection}/>
     <div className="workbench-actions"><button className="workbench-add-member" disabled={!selected||busy} onClick={add}><Plus size={16}/>关联</button></div>
     <div className="workbench-actions"><button disabled={dirty||busy} onClick={()=>onCreateNative('codex')}><Plus size={16}/>新建 Codex 项目</button><button disabled={dirty||busy} onClick={()=>onCreateNative('dsh')}><Plus size={16}/>新建 DSH 项目</button></div>
     <label>默认执行项目<select value={draft.defaultTarget??''} onChange={e=>setDraft({...draft,defaultTarget:e.target.value||null})}><option value="">上次使用 / 手动选择</option>{draft.members.flatMap(m=>m.backends.map(b=><option key={targetKey(m,b)} value={targetKey(m,b)}>{m.hostId} · {b} · {projects.find(p=>p.id===m.projectId&&p.hostId===m.hostId)?.name??m.projectId}</option>))}</select></label>

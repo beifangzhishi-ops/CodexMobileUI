@@ -38,7 +38,7 @@ import { ProjectCreateDialog } from './ProjectCreateDialog';
 import { AutomationView } from './AutomationView';
 import { useAutomationSync } from './automationSync';
 import { useBrowserNotifications } from './useBrowserNotifications';
-import { useWorkbench, WorkbenchCreateDialog, WorkbenchSettings, RuleEditor, belongs, targetKey, type WorkbenchProject } from './WorkbenchProjects';
+import { useWorkbench, WorkbenchCreateDialog, WorkbenchSettings, RuleEditor, belongs, targetKey, projectActivity, type WorkbenchProject } from './WorkbenchProjects';
 import { SettingsView } from './SettingsView';
 import { PublicationPreview, type PublicationTarget } from './PublicationPreview';
 import { ImageViewerSaveActions } from './ImageViewerSaveActions';
@@ -657,6 +657,7 @@ export default function DesktopApp() {
   const sidebarConversations = useMemo<SidebarConversation[]>(() => conversations.filter((item) => !item.attachedToThreadId).map(({
     id, hostId, title, status, project, archived, updatedAt,
   }) => ({ id, hostId, title, status, project, archived, updatedAt })), [sidebarSignature]);
+  const workbenchActivity = useMemo(() => projectActivity(sidebarConversations), [sidebarConversations]);
   const recents = useMemo(() => [...sidebarConversations].filter((item) =>
     (hostFilter === 'all' || item.hostId === hostFilter) &&
     Boolean(item.archived) === showArchived &&
@@ -2346,10 +2347,10 @@ export default function DesktopApp() {
       drafts={sideDrafts} setDraft={setSideDraft} initialSelection={sideInitialSelection}
       onClose={() => setSidePanelFor(null)}/>}
 
-    {workbenchCreate&&<WorkbenchCreateDialog projects={projects} snapshot={workbench.data} loaded={workbench.loaded}
+    {workbenchCreate&&<WorkbenchCreateDialog activity={workbenchActivity} projects={projects} snapshot={workbench.data} loaded={workbench.loaded}
       mutate={workbench.mutate} onClose={()=>setWorkbenchCreate(false)}
       onCreated={id=>{setWorkbenchCreate(false);setWorkbenchError('');setNotice('关联成功');setWorkbenchSettings(id);setOpenedProjects(old=>old.includes('workbench:'+id)?old:[...old,'workbench:'+id]);}}/>}
-    {currentWorkbenchSettings&&!projectCreateOpen&&<WorkbenchSettings key={currentWorkbenchSettings.id} project={currentWorkbenchSettings} snapshot={workbench.data} projects={projects} mutate={workbench.mutate} onAssociationSaved={()=>setNotice('关联成功')} onClose={()=>setWorkbenchSettings(null)} onCreateNative={backend=>{setNativeCreateBackend(backend);setProjectCreateOpen(true);}}/>}
+    {currentWorkbenchSettings&&!projectCreateOpen&&<WorkbenchSettings activity={workbenchActivity} key={currentWorkbenchSettings.id} project={currentWorkbenchSettings} snapshot={workbench.data} projects={projects} mutate={workbench.mutate} onAssociationSaved={()=>setNotice('关联成功')} onClose={()=>setWorkbenchSettings(null)} onCreateNative={backend=>{setNativeCreateBackend(backend);setProjectCreateOpen(true);}}/>}
     {currentWorkbenchTarget&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true">
       <header><strong>{currentWorkbenchTarget.name} · 新建对话</strong><button onClick={()=>setWorkbenchTarget(null)}><X size={20}/></button></header>
       {currentWorkbenchTarget.members.flatMap(m=>m.backends.map(b=>({m,b,key:targetKey(m,b)}))).sort((a,b)=>Number(b.key===(currentWorkbenchTarget.defaultTarget??lastTargets[currentWorkbenchTarget.id]))-Number(a.key===(currentWorkbenchTarget.defaultTarget??lastTargets[currentWorkbenchTarget.id]))).map(({m,b,key})=><button className="workbench-target" key={key} onClick={()=>launchWorkbench(currentWorkbenchTarget,key)}>{m.hostId} · {b==='dsh'?'DSH':'Codex'} · {projects.find(p=>p.hostId===m.hostId&&p.id===m.projectId)?.name??m.projectId}{key===(currentWorkbenchTarget.defaultTarget??lastTargets[currentWorkbenchTarget.id])&&<Check size={16}/>}</button>)}
