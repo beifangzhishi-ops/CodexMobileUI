@@ -22,6 +22,10 @@ import {
 } from './publicationPreview.mjs';
 import { VISUALIZE_FRAME_CSP, VISUALIZE_FRAME_VERSION, visualizeFrame } from './visualizeFrame.mjs';
 import { createHostRegistry } from './hostRegistry.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { WorkbenchStore } from './workbench.mjs';
+import { readDshRules, writeDshRules } from './dshSettings.mjs';
 import { DshHost } from './dshHost.mjs';
 import { DshCompletionMonitor } from './dshCompletionMonitor.mjs';
 import { attachDshBrowser, relayDshPeer } from './dshBridge.mjs';
@@ -348,6 +352,58 @@ async function requestHostPublication(hostId, method, params, session) {
   finally { peer.close(); }
 }
 
+// Rules are synchronized only through verified native project IDs and dedicated homes.
+const gitRules=promisify(execFile);
+async function projectRuleHistory(file,options){
+  if(!file.exists||file.filename!=='AGENTS.md')throw Error('RULES_HISTORY_UNAVAILABLE');
+  const cwd=dirname(file.path);
+  const git=async(args)=> (await gitRules('git',['-C',cwd,...args],{windowsHide:true,timeout:10000,maxBuffer:262144})).stdout;
+  const commits=(await git(['log','-n','20','--format=%H','--','AGENTS.md'])).split(/\r?\n/).filter(c=>/^[a-f0-9]{40,64}$/.test(c));
+  if(options.history===true)return {commits};
+  if(!commits.includes(options.baseCommit))throw Error('RULES_HISTORY_UNAVAILABLE');
+  const prefix=(await git(['rev-parse','--show-prefix'])).replace(/\r?\n$/,'');
+  const base=await git(['show',options.baseCommit+':'+prefix+'AGENTS.md']);
+  if(Buffer.byteLength(base)>131072||base.includes('\0'))throw Error('RULES_LIMIT');
+  return {base};
+}
+async function localWorkbenchRules(target, write, options) {
+  if (!target || target.hostId !== localHostId ||
+      (target.projectId !== undefined ? typeof target.projectId!=='string'||!/^[\w-]{1,128}$/.test(target.projectId) : !['codex','dsh'].includes(target.backend)))
+    throw Error('RULES_TARGET_INVALID');
+  if (target.backend === 'dsh' && !target.projectId) {
+    const home = join(process.env.LOCALAPPDATA, 'CodexMobileUI', 'DshHome');
+    return write ? writeDshRules(home, write) : readDshRules(home);
+  }
+  const selection = target.projectId ? {kind:'projectRules',projectId:target.projectId,rootIndex:0} : {kind:'globalRules'};
+  const current = await requestLocalGateway('workspace/hostFileRead',selection);
+  // DSH and Codex share the plain project AGENTS.md. Do not silently treat a
+  // Codex-only override as that common file.
+  if (target.projectId && current.filename !== 'AGENTS.md') throw Error('RULES_PROJECT_OVERRIDE');
+  if(options){if(!target.projectId||write)throw Error('RULES_TARGET_INVALID');return projectRuleHistory(current,options);}
+  if (!write) return current;
+  if (current.filename !== write.filename || current.revision !== write.revision) throw Error('RULES_CHANGED');
+  return requestLocalGateway('workspace/hostFileWrite',{...selection,...write});
+}
+async function workbenchAccess(target, write, options) {
+  if(target.hostId===localHostId)return localWorkbenchRules(target,write,options);
+  const peer=hostRegistry.get(target.hostId);
+  if(!peer)throw Error('RULES_TARGET_INVALID');
+  const url=new URL('/internal/workbench-rules',peer.peerUrl);url.protocol='http:';
+  const response=await fetch(url,{method:'POST',headers:{Authorization:'Bearer '+peer.credential,'Content-Type':'application/json'},
+    body:JSON.stringify({target,write,options}),redirect:'error',signal:AbortSignal.timeout(60000)});
+  if(!response.ok)throw Error('RULES_UNAVAILABLE');
+  const payload=await response.json();
+  if(payload.error)throw Error(payload.error);
+  return payload.result;
+}
+async function workbenchBody(req){
+  if(!String(req.headers['content-type']??'').startsWith('application/json'))throw Error('INVALID_REQUEST');
+  let length=0;const chunks=[];
+  for await(const chunk of req){length+=chunk.length;if(length>850000)throw Error('INVALID_REQUEST');chunks.push(chunk);}
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+const workbench=coordinator?new WorkbenchStore(resolve('.state/workbench-projects.json'),()=>hostRegistry.list().map(h=>h.id),workbenchAccess):null;
+
 const wss = new WebSocketServer({ noServer: true, maxPayload: 384 * 1024, perMessageDeflate: false });
 const assets = resolve('web/dist');
 // Only the coordinator serves browser assets. The private noha agent does not
@@ -468,6 +524,21 @@ const server = http.createServer((req, res) => {
         }
       }finally{if(!res.destroyed)res.end();}
     })();
+    return;
+  }
+  if (!coordinator && req.method==='POST' && req.url==='/internal/workbench-rules') {
+    if(req.headers.origin||!privatePeerAuthorized(req)){res.writeHead(403).end();return;}
+    void (async()=>{
+      const body=await workbenchBody(req);
+      if(!body||Object.keys(body).some(k=>!['target','write','options'].includes(k)))throw Error('INVALID_REQUEST');
+      const t=body.target,w=body.write,o=body.options;
+      if(o!==undefined&&(!o||Object.keys(o).length!==1||!(o.history===true||/^[a-f0-9]{40,64}$/.test(o.baseCommit??''))))throw Error('INVALID_REQUEST');
+      if(!t||Object.keys(t).some(k=>!['hostId','backend','projectId'].includes(k))||
+         (w!==undefined&&(!w||Object.keys(w).sort().join(',')!=='filename,revision,text'||typeof w.text!=='string'||
+          Buffer.byteLength(w.text)>131072||!['AGENTS.md','AGENTS.override.md'].includes(w.filename)||
+          typeof w.revision!=='string'||!/^(missing|sha256:[a-f0-9]{64})$/.test(w.revision))))throw Error('INVALID_REQUEST');
+      return localWorkbenchRules(t,w,o);
+    })().then(result=>automationReply(res,{result})).catch(e=>automationReply(res,{error:/^[A-Z_]+$/.test(e.message)?e.message:'RULES_UNAVAILABLE'}));
     return;
   }
   if (!coordinator && req.method === 'POST' && req.url === '/internal/automation') {
@@ -650,6 +721,16 @@ const server = http.createServer((req, res) => {
         session?.close();
       }
     })();
+    return;
+  }
+  if(name==='/api/workbench'&&(req.method==='GET'||req.method==='POST')){
+    if(req.method==='POST'&&req.headers.origin!==config.origin){res.writeHead(403).end();return;}
+    void (async()=>{
+      if(req.method==='GET')return workbench.read();
+      const result=await workbench.mutate(await workbenchBody(req));
+      void workbench.sync().catch(()=>{});
+      return result;
+    })().then(result=>automationReply(res,{result})).catch(e=>automationReply(res,{error:/^[A-Z_]+$/.test(e.message)?e.message:'WORKBENCH_UNAVAILABLE'}));
     return;
   }
   if (name === '/api/sidebar-pins' && (req.method === 'GET' || req.method === 'POST')) {
@@ -1467,4 +1548,9 @@ if (notificationFeed) {
     };
     void poll();
   }
+}
+
+if(workbench){
+  const poll=async()=>{try{await workbench.sync();}catch{}finally{setTimeout(poll,15000).unref();}};
+  void poll();
 }

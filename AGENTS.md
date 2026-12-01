@@ -111,3 +111,16 @@
 - Keep private and bounded Gateway diagnostics and sanitized request journals; no secrets, raw chat or user identifiers. The Android native diagnostic journal/export panel is intentionally restored for offline troubleshooting. It must sanitize event fields and never include credentials, URLs or chat content; Android APK updates remain release-only.
 - Maintain README.md (current state), AGENTS.md (rules), docs/architecture.md (system), docs/mobile-host.md (host runbook), docs/roadmap.md (verification) and docs/funnel-deployment.md (public network security). Delete obsolete paths and dead code rather than keeping shims.
 - 6v is the authoritative complete development repository. noha is a **Host-only deployment** at its single `CodexMobileUI` root (no `host-runtime/` sibling deployment, no Android/Web source or dev dependencies). Sync only compiled `dist/gateway`, `dist/shared`, host launch/task scripts, and host-only runtime dependencies as necessary. Do not sync the Codex `.runtime` binary, `.env`, `.state`, OAuth tokens, native `CODEX_HOME`, or private user data; those are separately owned by noha. Do not run the legacy noha `sync-mobile-host.ps1` release updater which recreates `host-runtime`. Commit validated source changes and push only to an already configured remote; never create a public remote without permission.
+
+## Workbench project boundaries
+
+- Workbench projects are Coordinator-owned grouping metadata. Native project
+  IDs, conversations, execution directories, scheduling and model calls remain
+  owned by their native backends. Unlinking or deleting a workbench never
+  deletes a native project or files.
+- Synchronize global native rule files per Harness type, and project AGENTS.md
+  per workbench. Deduplicate verified host-local physical paths (Codex and DSH
+  share the project file), use revision checks and persisted per-file merge
+  bases, and never write Git conflict markers into active rules. Never inject
+  rules into turns. Divergent initial files without a verified base require
+  explicit resolution.

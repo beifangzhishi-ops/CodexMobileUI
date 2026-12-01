@@ -722,3 +722,16 @@ The owner's original Desktop environment is needed for work during development. 
 原生 Codex 历史保留真正发送的可读路径；6v 额外存储按 thread/turn 归属的路径替换
 元数据，让聊天界面在刷新后还原用户输入（不修改模型的原生上下文）。
 未执行实际 SMB 账户下的模型文件读取验收，未构建 Android、未重启服务、未部署 noha。
+
+## Workbench projects
+
+The Coordinator owns workbench project membership and order. Each workbench
+aggregates native project conversations across hosts and backend types; task
+submission continues through the selected native project and backend. The
+project settings page manages native project associations and project rules.
+Global rules are grouped by harness type. The Coordinator checks native rule
+files every 15 seconds, deduplicates host-local canonical paths, persists a
+common base and per-file synchronization bases, and uses Git file-level
+three-way merge for independent edits. Conflicts require explicit resolution
+against current file revisions. Rule synchronization writes native rule files
+only; it does not inject prompts, modify scheduling, or share memory.

@@ -17,6 +17,7 @@ type Snapshot = {
   exists: boolean;
 };
 type Props = {
+  onGlobalRules?: () => void;
   initialBackend?: 'codex'|'dsh';
   dshStatus: Record<HostId,string>;
   codexStatus: Record<HostId,string>;
@@ -51,7 +52,7 @@ function snapshot(value: unknown): Snapshot {
   return data as Snapshot;
 }
 export function SettingsView({ hosts, initialHost, initialProjectId, projects, theme, onTheme,
-  followUpMode, onFollowUpMode, request, onClose, initialBackend, dshStatus, codexStatus, dshRequest, enableDsh,
+  followUpMode, onFollowUpMode, request, onClose, onGlobalRules, initialBackend, dshStatus, codexStatus, dshRequest, enableDsh,
   pathHosts, onSavePathHosts, viewerHost, nativeViewer, onViewerHost, browserNotifications }: Props) {
   const [network, setNetwork] = useState<PathHosts>(() => structuredClone(pathHosts));
   const nativeNotifications = (window as Window & {
@@ -81,7 +82,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
   const [dshDirty,setDshDirty]=useState(false);
   const [pluginBusy,setPluginBusy]=useState(false);
   const [host, setHost] = useState<HostId>(initialHost);
-  const [kind, setKind] = useState<Kind>(initialProjectId ? 'projectRules' : 'globalRules');
+  const [kind, setKind] = useState<Kind>(initialProjectId ? 'projectRules' : 'config');
   const dshNative=backend==='dsh'&&kind==='config';
   const pluginMode=kind==='plugins';
   const dshRules=backend==='dsh'&&(kind==='globalRules'||kind==='profilePatch');
@@ -229,6 +230,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
       </button>
       <hr/>
       <strong className="shared-settings-heading">电脑上的规则与配置</strong>
+      {onGlobalRules&&<button onClick={()=>{if(askDiscard())onGlobalRules();}}>全局规则（按 Agent 自动同步）</button>}
       <label>电脑<select value={host} disabled={loading || busy || pluginBusy}
         onChange={(event) => changeTarget(event.target.value as HostId, kind, '')}>
         {hosts.map((id) => <option key={id} value={id}>{id}</option>)}
@@ -236,7 +238,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
       <label>Agent<select value={backend} disabled={busy||loading||pluginBusy} onChange={e=>{if(!askDiscard())return;const value=e.target.value as 'codex'|'dsh';if(value==='dsh')enableDsh();setBackend(value);if(value==='codex'&&kind==='profilePatch')setKind('config');setDshDirty(false);setSource(null);setDraft('');setError('');}}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
       <label>文件<select value={kind} disabled={loading || busy || pluginBusy}
         onChange={(event) => changeTarget(host, event.target.value as Kind, projectId)}>
-        <option value="globalRules">全局 AGENTS.md</option>
+        {!onGlobalRules&&<option value="globalRules">全局 AGENTS.md</option>}
         <option value="plugins">插件管理</option>
         <option value="config">{backend==='dsh'?'DSH Settings':'config.toml'}</option>
         {backend==='dsh'&&<option value="profilePatch">cordis.patch.yml (YAML)</option>}

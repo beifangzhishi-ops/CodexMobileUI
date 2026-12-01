@@ -170,6 +170,23 @@ try {
     await screenshot(projectPage, resolve(screenshotDir, 'project-narrow.png'));
   } finally { projectPage.close(); }
 
+  const workbenchPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/workbench.chromium.html`);
+  try {
+    await waitUntil(()=>workbenchPage.evaluate('document.querySelectorAll(".workbench-member").length === 4'),'workbench settings');
+    await workbenchPage.command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    const dimensions=await workbenchPage.evaluate('({width:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth})');
+    assert.ok(dimensions.scrollWidth<=dimensions.width,JSON.stringify(dimensions));
+    await screenshot(workbenchPage,resolve(screenshotDir,'workbench-narrow.png'));
+    await workbenchPage.evaluate('document.querySelector(".workbench-rule").scrollIntoView({block:"start"}); document.querySelector(".workbench-rule details").open=true; true');
+    await screenshot(workbenchPage,resolve(screenshotDir,'workbench-conflict-narrow.png'));
+    await click(workbenchPage,'.workbench-rule details button');
+    assert.equal(await workbenchPage.evaluate('document.querySelector(".workbench-rule textarea").value'), '# Rule A\nBuild on 6v.');
+    await click(workbenchPage,'.workbench-rule footer button:last-child');
+    await waitUntil(()=>workbenchPage.evaluate('document.querySelector(".workbench-rule footer button:last-child").disabled'),'workbench conflict save');
+    await workbenchPage.command('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+    await screenshot(workbenchPage,resolve(screenshotDir,'workbench-desktop.png'));
+  } finally {workbenchPage.close();}
+
   const activityPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/subagent-activity.chromium.html`);
   try {
     const status = () => activityPage.evaluate(`document.querySelector('.subagent-lifecycle')?.textContent ?? ''`);
@@ -260,9 +277,9 @@ try {
     await rosterPage.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await waitUntil(() => rosterPage.evaluate("Array.from(document.querySelectorAll('.tree-host strong')).some(el => el.textContent === 'Third workstation')"), 'third host in real shared sidebar');
     assert.deepEqual(await rosterPage.evaluate('window.fixtureHostConnections.slice().sort()'), ['6v', 'noha', 'test-peer']);
-    await click(rosterPage, '.composer-host-selector');
+    await click(rosterPage, '.composer-host-selector[data-popup-trigger]');
     await rosterPage.evaluate("Array.from(document.querySelectorAll('.target-popover button')).find(el => el.textContent.includes('Third workstation')).click()");
-    await waitUntil(() => rosterPage.evaluate("document.querySelector('.composer-host-selector')?.textContent.includes('test-peer')"), 'third host composer selection');
+    await waitUntil(() => rosterPage.evaluate("document.querySelector('.composer-host-selector[data-popup-trigger]')?.textContent.includes('test-peer')"), 'third host composer selection');
     await screenshot(rosterPage, resolve(screenshotDir, 'multi-host-desktop.png'));
     await rosterPage.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await new Promise(resolveWait => setTimeout(resolveWait, 350));

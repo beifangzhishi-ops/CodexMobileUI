@@ -54,10 +54,11 @@ type Props = {
   request: (host: HostId, method: string, params: Record<string, unknown>) => Promise<unknown>;
   refresh: (host: HostId) => Promise<void>;
   onClose: () => void;
+  onCreated?: (host:HostId,name:string,path:string) => void;
 };
 
 /** Same host-owned directory selector for browser, Android and desktop. */
-export function ProjectCreateDialog({ hosts, initialHost, request, refresh, onClose }: Props) {
+export function ProjectCreateDialog({ hosts, initialHost, request, refresh, onClose, onCreated }: Props) {
   const [host, setHost] = useState<HostId>(initialHost);
   const [listing, setListing] = useState<Listing | null>(null);
   const [nameOverride, setNameOverride] = useState<string | null>(null);
@@ -113,6 +114,7 @@ export function ProjectCreateDialog({ hosts, initialHost, request, refresh, onCl
       await request(host, 'web/projectCreate', {
         name: trimmedName, locator: listing.locator, idempotencyKey: idem.current,
       });
+      if(listing.path)onCreated?.(host,trimmedName,listing.path);
       onClose();
       // The native project mutation was acknowledged; a subsequent list read
       // failure must not turn this into a second create attempt.

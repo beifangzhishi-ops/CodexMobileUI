@@ -284,3 +284,14 @@ embedded version and version code.
 - [ ] Confirm Android keyboard, Markdown, math, diagnostics and accessibility on real hardware.
 
 A build or Gateway health check is not equivalent to successful Android authentication or model inference. Keep external desktop processes and profile data intact throughout the rollout.
+
+## 2026-12-01 Workbench projects
+
+- Added Coordinator-owned workbench membership, aggregated conversations,
+  native target selection and project settings.
+- Added Harness-scoped global rules and workbench-scoped project rules,
+  verified path deduplication, Git three-way merges and conflict resolution.
+- Verified Gateway and repository checks, 172 Web regression tests, and
+  independent Chromium desktop/390px rendering including rule conflicts.
+- Production activation requires the matching Coordinator and peer Web
+  Agent versions and a read-only check of native rule targets.

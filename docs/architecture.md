@@ -106,3 +106,23 @@ Android ARM64 安装包通过稳定构建脚本、版本与包 ID、内置 JS、
 - 上线时必须同步两端 Web Bridge 及 noha Agent 随附的 `pathResolver.mjs`、
   `pathSettings.mjs`、`pathOverlays.mjs`，不修改现有私密配置。
   对不同运行账户的 SMB 可读性、真实模型读取文件、手机文件引用/下载分别验收。
+
+## Workbench projects and native rule synchronization
+
+The primary Web Coordinator owns workbench metadata in
+`.state/workbench-projects.json`. A workbench associates verified native
+project identities and their enabled Harness types; all conversations and
+execution parameters retain native ownership. The shared sidebar aggregates
+those conversations and routes a new task to a selected native target.
+
+Global rules are synchronized within the same Harness type. Project rules
+are synchronized within a workbench after resolving each native project ID
+to its first root. Canonical host-local paths are deduplicated before
+writing; an active project override is reported rather than silently
+synchronizing the wrong file. The Coordinator persists a common text and
+each physical file's base before writes, then uses Git three-way merge and
+revision-checked native file replacement. On initial divergence it searches
+bounded common Git history. Without a common base, or with overlapping
+edits, the editor exposes each version and requires explicit resolution.
+Offline targets are reconciled when reachable. No rule is injected into a
+native turn; task scheduling and memory remain independent.
