@@ -591,8 +591,7 @@ export default function DesktopApp() {
     let liveEffect = true;
     void Promise.allSettled([
       live.request(currentHost, 'app/list', { limit: 100, forceRefetch: true }),
-      live.request(currentHost, 'plugin/installed', {}).catch(() =>
-        live.request(currentHost, 'plugin/list', { forceRefetch: true })),
+      live.request(currentHost, 'plugin/installed', {}),
     ]).then(([apps, plugins]) => {
       if (!liveEffect) return;
       const list = parseToolLogos(apps.status === 'fulfilled' ? apps.value : null,

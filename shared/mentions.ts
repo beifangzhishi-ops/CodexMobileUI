@@ -120,13 +120,7 @@ export async function fetchMentions(request: Rpc, cwd?: string | null, threadId?
     }
     return { data };
   };
-  const plugins = async () => {
-    try {
-      return await deadline(request('plugin/installed', cwd ? { cwds: [cwd] } : {}));
-    } catch {
-      return deadline(request('plugin/list', cwd ? { cwds: [cwd], forceRefetch: false } : { forceRefetch: false }));
-    }
-  };
+  const plugins = () => deadline(request('plugin/installed', cwd ? { cwds: [cwd] } : {}));
   const collected: Record<Mention['kind'], Mention[]> = {
     skill: cached.filter((entry) => entry.kind === 'skill'),
     app: cached.filter((entry) => entry.kind === 'app'),
@@ -164,7 +158,7 @@ export async function fetchMentions(request: Rpc, cwd?: string | null, threadId?
   };
   const collectPlugins = (value: unknown): Mention[] => {
     const result: Mention[] = [];
-    // App-server plugin/list exposes marketplaces with installed/enabled plugin records.
+    // App-server plugin/installed exposes marketplaces with installed/enabled plugin records.
     for (const market of array(row(value).marketplaces)) {
       const m = row(market), marketplace = str(m.name);
       for (const plugin of array(m.plugins)) {
