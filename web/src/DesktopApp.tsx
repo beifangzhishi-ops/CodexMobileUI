@@ -1610,6 +1610,14 @@ export default function DesktopApp() {
         {!children.length&&<button className="empty-project" onClick={()=>startWorkbench(p)}>新建项目对话</button>}</div>}
     </div>;
   }
+  function launchIndependentProject(project:NativeProject){
+    const available=(['codex','dsh'] as const).filter(b=>!grouped(project.hostId,project.id,b));
+    const backend=available.includes(currentBackend)?currentBackend:available[0];
+    if(!backend)return;
+    if(backend==='dsh')live.enableDsh();
+    setNewBackend(backend);
+    createNewChat(project.hostId,project.id);
+  }
   function projectRow(project: NativeProject) {
     const key = conversationKey(project.hostId, project.id);
     const expanded = openedProjects.includes(key);
@@ -1634,7 +1642,7 @@ export default function DesktopApp() {
           onClick={() => { void changePin({ type: 'project', hostId: project.hostId, id: project.id }, !pinned); }}><Pin size={15}/></button>
         <button className="project-new" title={'在 ' + project.name + ' 新建聊天'}
           aria-label={'在 ' + project.name + ' 新建聊天'}
-          onClick={() => createNewChat(project.hostId, project.id)}><Plus size={17}/></button>
+          onClick={() => launchIndependentProject(project)}><Plus size={17}/></button>
       </div>
       {expanded && <div className="nested-conversations">{children.length
         ? <>
@@ -1646,7 +1654,7 @@ export default function DesktopApp() {
               加载更多对话
             </button>}
           </>
-        : <button className="empty-project" onClick={() => createNewChat(project.hostId, project.id)}>＋ 新建项目聊天</button>}</div>}
+        : <button className="empty-project" onClick={() => launchIndependentProject(project)}>＋ 新建项目聊天</button>}</div>}
     </div>;
   }
   function latestForkableTurnId(conversation: Conversation | SidebarConversation | null): string | null {
@@ -2337,7 +2345,7 @@ export default function DesktopApp() {
       onClose={() => setSidePanelFor(null)}/>}
 
     {workbenchCreate&&<WorkbenchCreateDialog projects={projects} snapshot={workbench.data} loaded={workbench.loaded}
-      initialBackend={currentBackend} mutate={workbench.mutate} onClose={()=>setWorkbenchCreate(false)}
+      mutate={workbench.mutate} onClose={()=>setWorkbenchCreate(false)}
       onCreated={id=>{setWorkbenchCreate(false);setWorkbenchError('');setWorkbenchSettings(id);setOpenedProjects(old=>old.includes('workbench:'+id)?old:[...old,'workbench:'+id]);}}/>}
     {currentWorkbenchSettings&&!projectCreateOpen&&<WorkbenchSettings key={currentWorkbenchSettings.id} project={currentWorkbenchSettings} snapshot={workbench.data} projects={projects} mutate={workbench.mutate} onClose={()=>setWorkbenchSettings(null)} onCreateNative={backend=>{setNativeCreateBackend(backend);setProjectCreateOpen(true);}}/>}
     {currentWorkbenchTarget&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true">

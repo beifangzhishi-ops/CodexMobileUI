@@ -124,3 +124,20 @@ test('a new workbench requires a native project; existing groups may be unlinked
   await f.store.mutate({revision:1,action:'put',project:{...f.project,members:[],defaultTarget:null}});
   assert.deepEqual((await f.store.read()).projects[0].members,[]);
 });
+
+test('membership is harness-specific even when a native project shares a rule file',async t=>{
+  const f=await fixture(t);
+  const separate={id:'wb-dsh',name:'DSH',members:[{hostId:'noha',projectId:'b',backends:['dsh']}],defaultTarget:JSON.stringify(['noha','b','dsh'])};
+  await f.store.mutate({revision:1,action:'put',project:separate});
+  assert.deepEqual((await f.store.read()).projects,[f.project,separate]);
+  await assert.rejects(f.store.mutate({revision:2,action:'put',project:{...separate,id:'wb-duplicate'}}),/WORKBENCH_DUPLICATE/);
+  const result=await f.store.sync();
+  assert.equal(result.rules['wb-test'].state,'duplicate');
+  assert.equal(result.rules['wb-dsh'].state,'duplicate');
+  f.unavailable.add('noha');
+  const offline=await f.store.sync();
+  assert.equal(offline.rules['wb-test'].state,'duplicate');
+  assert.equal(offline.rules['wb-dsh'].state,'duplicate');
+  await assert.rejects(f.store.mutate({revision:2,action:'resolve',key:'wb-dsh',stamp:offline.rules['wb-dsh'].stamp,text:left}),/RULES_DUPLICATE/);
+  assert.equal(f.writes.length,0);
+});

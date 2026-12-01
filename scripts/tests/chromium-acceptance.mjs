@@ -193,11 +193,14 @@ try {
     const get=expression=>createPage.evaluate(expression);
     assert.equal(await get('document.querySelector(".workbench-create footer button:last-child").disabled'),true);
     assert.equal(await get('document.querySelector(".workbench-create input").disabled'),true);
-    assert.equal(await get('document.querySelector(".workbench-create select").options.length'),3,'only unassociated existing projects');
+    assert.equal(await get('document.querySelectorAll(".workbench-create select").length'),1,'harness is part of the project choice');
+    const options=await get('Array.from(document.querySelector(".workbench-create select").options).slice(1).map(o=>({key:JSON.parse(o.value),label:o.textContent}))');
+    assert.deepEqual(options.map(o=>o.key),[['6v','a','dsh'],['6v','c','codex'],['6v','c','dsh'],['noha','d','codex'],['noha','d','dsh']]);
+    assert.ok(options.every(o=>o.label.includes(o.key[2]==='dsh'?'DSH':'Codex')));
     const selectProject=async index=>get(`(()=>{const el=document.querySelector(".workbench-create select");el.selectedIndex=${index};el.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
-    await selectProject(1);
-    await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Existing Alpha"'),'automatic name');
     await selectProject(2);
+    await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Existing Alpha"'),'automatic name');
+    await selectProject(5);
     await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Existing Beta"'),'automatic name follows selection');
     await get(`(()=>{const el=document.querySelector(".workbench-create input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,"Renamed Beta");el.dispatchEvent(new Event("input",{bubbles:true}));return true})()`);
     await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Renamed Beta"'),'editable name');
@@ -209,8 +212,26 @@ try {
     await waitUntil(()=>get('!!document.querySelector("#created-workbench").dataset.id'),'workbench creation acknowledgement');
     const body=JSON.parse(await get('document.querySelector("#created-workbench").textContent'));
     assert.equal(body.project.name,'Renamed Beta');
-    assert.deepEqual(body.project.members,[{hostId:'noha',projectId:'d',backends:['codex']}]);
+    assert.deepEqual(body.project.members,[{hostId:'noha',projectId:'d',backends:['dsh']}]);
+    assert.equal(body.project.defaultTarget,JSON.stringify(['noha','d','dsh']));
   }finally{createPage.close();}
+
+  const associationPage=await page(`http://127.0.0.1:${webPort}/tests/fixtures/workbench.chromium.html?associate`);
+  try{
+    await waitUntil(()=>associationPage.evaluate('!!document.querySelector(".workbench-add-member")'),'workbench association');
+    const get=expression=>associationPage.evaluate(expression);
+    const choices=await get('Array.from(document.querySelector(".shared-settings select").options).slice(1).map(o=>JSON.parse(o.value))');
+    assert.deepEqual(choices,[['6v','a','dsh'],['noha','b','codex']]);
+    assert.equal(await get('document.querySelector(".workbench-add-member").disabled'),true);
+    await get('(()=>{const el=document.querySelector(".shared-settings select");el.selectedIndex=1;el.dispatchEvent(new Event("change",{bubbles:true}));return true})()');
+    await click(associationPage,'.workbench-add-member');
+    await waitUntil(()=>get('document.querySelectorAll(".workbench-member").length===2'),'same native project other harness linked');
+    assert.deepEqual(await get('Array.from(document.querySelector(".shared-settings select").options).slice(1).map(o=>JSON.parse(o.value))'),[['noha','b','codex']]);
+    await click(associationPage,'.shared-settings footer button:last-child');
+    await waitUntil(()=>get('!!document.querySelector("#association-result").textContent'),'association saved');
+    const body=JSON.parse(await get('document.querySelector("#association-result").textContent'));
+    assert.deepEqual(body.project.members,[{hostId:'6v',projectId:'a',backends:['codex','dsh']}]);
+  }finally{associationPage.close();}
 
   const activityPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/subagent-activity.chromium.html`);
   try {

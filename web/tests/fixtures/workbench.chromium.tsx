@@ -11,9 +11,18 @@ function App(){
 function CreateFixture(){
  const [created,setCreated]=useState<string|null>(null);
  const [body,setBody]=useState<Record<string,unknown>|null>(null);
- const snapshot:WorkbenchSnapshot={revision:1,projects:[project],rules:{}};
+ const snapshot:WorkbenchSnapshot={revision:1,projects:[{...project,members:[{hostId:'6v',projectId:'a',backends:['codex']},project.members[1]]}],rules:{}};
  const options=[...projects,{id:'c',hostId:'6v',name:'Existing Alpha',roots:['C:/source/alpha'],position:2},{id:'d',hostId:'noha',name:'Existing Beta',roots:['C:/source/beta'],position:3}];
- return <><WorkbenchCreateDialog projects={options} snapshot={snapshot} loaded={true} initialBackend="codex" onClose={()=>{}} onCreated={setCreated} mutate={async request=>{setBody(request);return snapshot;}}/>
+ return <><WorkbenchCreateDialog projects={options} snapshot={snapshot} loaded={true} onClose={()=>{}} onCreated={setCreated} mutate={async request=>{setBody(request);return snapshot;}}/>
  <output id="created-workbench" data-id={created??''}>{body?JSON.stringify(body):''}</output></>;
 }
-createRoot(document.getElementById('root')!).render(location.search.includes('create')?<CreateFixture/>:<App/>);
+function AssociationFixture(){
+ const initial:WorkbenchProject={...project,members:[{hostId:'6v',projectId:'a',backends:['codex']}]};
+ const other:WorkbenchProject={id:'wb-other',name:'Other',members:[{hostId:'noha',projectId:'b',backends:['dsh']}],defaultTarget:null};
+ const [snapshot,setSnapshot]=useState<WorkbenchSnapshot>({revision:1,projects:[initial,other],rules:{}});
+ const [body,setBody]=useState<Record<string,unknown>|null>(null);
+ return <><WorkbenchSettings project={snapshot.projects[0]} snapshot={snapshot} projects={projects} onClose={()=>{}} onCreateNative={()=>{}}
+ mutate={async request=>{setBody(request);const next={...snapshot,revision:snapshot.revision+1,projects:[request.project as WorkbenchProject,other]};setSnapshot(next);return next;}}/>
+ <output id="association-result">{body?JSON.stringify(body):''}</output></>;
+}
+createRoot(document.getElementById('root')!).render(location.search.includes('associate')?<AssociationFixture/>:location.search.includes('create')?<CreateFixture/>:<App/>);
