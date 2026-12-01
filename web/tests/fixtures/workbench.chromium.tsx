@@ -6,7 +6,7 @@ const project:WorkbenchProject={id:'wb-fixture',name:'CodexMobileUI',members:[{h
 const projects=[{id:'a',hostId:'6v',name:'CodexMobileUI',roots:['C:/source/CodexMobileUI'],position:0},{id:'b',hostId:'noha',name:'CodexMobileUI',roots:['C:/source/CodexMobileUI'],position:0}];
 function App(){
  const [snapshot,setSnapshot]=useState<WorkbenchSnapshot>({revision:1,projects:[project],rules:{'wb-fixture':{state:'conflict',text:'# Project rules\n',stamp:'test',files:[{target:{hostId:'6v'},path:'C:/source/CodexMobileUI/AGENTS.md',text:'# Rule A\nBuild on 6v.'},{target:{hostId:'noha'},path:'C:/source/CodexMobileUI/AGENTS.md',text:'# Rule B\nDeploy on noha.'}]}}});
- return <WorkbenchSettings project={snapshot.projects[0]} snapshot={snapshot} projects={projects} onClose={()=>{}} onCreateNative={()=>{}} mutate={async body=>{const next={...snapshot,revision:snapshot.revision+1};if(body.action==='resolve')next.rules={...next.rules,'wb-fixture':{...next.rules['wb-fixture'],state:'synced',text:String(body.text)}};setSnapshot(next);return next;}}/>;
+ return <WorkbenchSettings project={snapshot.projects[0]} snapshot={snapshot} projects={projects} onClose={()=>{}} onCreateNative={()=>{}} onAssociationSaved={()=>{}} mutate={async body=>{const next={...snapshot,revision:snapshot.revision+1};if(body.action==='resolve')next.rules={...next.rules,'wb-fixture':{...next.rules['wb-fixture'],state:'synced',text:String(body.text)}};setSnapshot(next);return next;}}/>;
 }
 function CreateFixture(){
  const [created,setCreated]=useState<string|null>(null);
@@ -21,8 +21,9 @@ function AssociationFixture(){
  const other:WorkbenchProject={id:'wb-other',name:'Other',members:[{hostId:'noha',projectId:'b',backends:['dsh']}],defaultTarget:null};
  const [snapshot,setSnapshot]=useState<WorkbenchSnapshot>({revision:1,projects:[initial,other],rules:{}});
  const [body,setBody]=useState<Record<string,unknown>|null>(null);
- return <><WorkbenchSettings project={snapshot.projects[0]} snapshot={snapshot} projects={projects} onClose={()=>{}} onCreateNative={()=>{}}
+ const [successes,setSuccesses]=useState(0);
+ return <><WorkbenchSettings project={snapshot.projects[0]} snapshot={snapshot} projects={projects} onClose={()=>{}} onCreateNative={()=>{}} onAssociationSaved={()=>setSuccesses(n=>n+1)}
  mutate={async request=>{setBody(request);const next={...snapshot,revision:snapshot.revision+1,projects:[request.project as WorkbenchProject,other]};setSnapshot(next);return next;}}/>
- <output id="association-result">{body?JSON.stringify(body):''}</output></>;
+ <output id="association-result" data-successes={successes}>{body?JSON.stringify(body):''}</output></>;
 }
 createRoot(document.getElementById('root')!).render(location.search.includes('associate')?<AssociationFixture/>:location.search.includes('create')?<CreateFixture/>:<App/>);

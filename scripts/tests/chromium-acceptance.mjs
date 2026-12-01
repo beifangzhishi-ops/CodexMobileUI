@@ -226,9 +226,11 @@ try {
     await get('(()=>{const el=document.querySelector(".shared-settings select");el.selectedIndex=1;el.dispatchEvent(new Event("change",{bubbles:true}));return true})()');
     await click(associationPage,'.workbench-add-member');
     await waitUntil(()=>get('document.querySelectorAll(".workbench-member").length===2'),'same native project other harness linked');
+    assert.equal(await get('document.querySelector("#association-result").dataset.successes'),'0','no success notification for unsaved draft');
     assert.deepEqual(await get('Array.from(document.querySelector(".shared-settings select").options).slice(1).map(o=>JSON.parse(o.value))'),[['noha','b','codex']]);
     await click(associationPage,'.shared-settings footer button:last-child');
     await waitUntil(()=>get('!!document.querySelector("#association-result").textContent'),'association saved');
+    await waitUntil(()=>get('document.querySelector("#association-result").dataset.successes==="1"'),'success notification after association saved');
     const body=JSON.parse(await get('document.querySelector("#association-result").textContent'));
     assert.deepEqual(body.project.members,[{hostId:'6v',projectId:'a',backends:['codex','dsh']}]);
   }finally{associationPage.close();}

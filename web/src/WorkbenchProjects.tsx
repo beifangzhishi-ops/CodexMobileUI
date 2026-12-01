@@ -111,7 +111,7 @@ export function RuleEditor({ruleKey,snapshot,mutate}:{ruleKey:string;snapshot:Wo
     <footer><button disabled={!edit||busy} onClick={()=>setEdit(null)}><RefreshCw size={16}/>重置</button><button disabled={!edit||!canEdit||busy||edit.stamp!==rule?.stamp} onClick={()=>void save()}><Save size={16}/>保存并同步</button></footer>
   </div>;
 }
-export function WorkbenchSettings({project,snapshot,projects,mutate,onClose,onCreateNative}:{project:WorkbenchProject;snapshot:WorkbenchSnapshot;projects:NativeProject[];mutate:Mutation;onClose:()=>void;onCreateNative:(backend:AgentBackend)=>void}){
+export function WorkbenchSettings({project,snapshot,projects,mutate,onClose,onCreateNative,onAssociationSaved}:{project:WorkbenchProject;snapshot:WorkbenchSnapshot;projects:NativeProject[];mutate:Mutation;onClose:()=>void;onCreateNative:(backend:AgentBackend)=>void;onAssociationSaved:()=>void}){
   const [draft,setDraft]=useState(project);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -127,7 +127,17 @@ export function WorkbenchSettings({project,snapshot,projects,mutate,onClose,onCr
   const close=()=>{if(!dirty||window.confirm('放弃未保存的修改？'))onClose();};
   const save=async(body:Record<string,unknown>,closeAfter=false)=>{
     setBusy(true);setError('');
-    try{const next=await mutate(body);const saved=next.projects.find(p=>p.id===project.id);if(saved){base.current=saved;setDraft(saved);}if(closeAfter)onClose();}
+    try{
+      const previousKeys=new Set(base.current.members.flatMap(m=>m.backends.map(b=>targetKey(m,b))));
+      const next=await mutate(body);
+      const saved=next.projects.find(p=>p.id===project.id);
+      if(saved){
+        const associated=body.action==='put'&&saved.members.some(m=>m.backends.some(b=>!previousKeys.has(targetKey(m,b))));
+        base.current=saved;setDraft(saved);
+        if(associated)onAssociationSaved();
+      }
+      if(closeAfter)onClose();
+    }
     catch(e){setError(String(e));}finally{setBusy(false);}
   };
   const add=()=>{
