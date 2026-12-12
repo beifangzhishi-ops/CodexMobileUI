@@ -39,11 +39,12 @@ test('conversation context and native-history refresh stay above the scrolling m
   assert.match(uiStyle, /\.message-scroller\s*\{[^}]*overflow-y:\s*auto/);
 });
 
-test('new-chat draft survives host/project navigation without rotating transient IDs', () => {
-  assert.match(webApp, /const draftKey = active \? 'thread:'[\s\S]+? : 'new:draft';/);
-  assert.match(webApp, /navigationKey\.current = 'new:draft'/);
+test('new-chat drafts are scoped to host, project and Agent', () => {
+  assert.match(webApp, /JSON\.stringify\(\[host,project,backend\]\)/);
+  assert.match(webApp, /const draftKey = active \? 'thread:'[\s\S]+? : newDraftKey\(newHost,newProject,newBackend\);/);
+  assert.match(webApp, /navigationKey\.current = destination/);
   assert.doesNotMatch(webApp, /setNewChatId|setNewChatId\(/);
-  assert.match(webApp, /'new:draft': draft/);
+  assert.doesNotMatch(webApp, /'new:draft'/);
 });
 
 test('native model is per-thread and new threads prewarm the chosen model', () => {

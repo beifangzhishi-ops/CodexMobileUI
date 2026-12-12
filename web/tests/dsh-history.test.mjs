@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dshSnapshot, dshFrame, dshHistory } from '../src/dshProtocol.ts';
+import { dshSnapshot, dshFrame, dshHistory, dshConversations } from '../src/dshProtocol.ts';
 
 const user=(seq,kind,text,parts)=>({type:'user/message',seq,time:1000+seq,data:{
   id:'input-'+seq,role:'user',source:{kind,...(kind==='user'?{rpcId:'request-'+seq}:{})},
@@ -37,4 +37,12 @@ test('DSH live updates and history share the source filter without suppressing r
   assert.equal(history.messages[0].images[0].itemId,'image-1');
   assert.equal(history.messages[0].files[0].name,'notes.txt');
   assert.equal(history.running,true);
+});
+
+test('DSH sessions never resolve to a Codex-only project on the same path', () => {
+  const id='session-12345678-1234-1234-1234-123456789abc';
+  const raw={sessions:{items:[{sessionId:id,cwd:'C:/repo'}]},workspaces:{items:[{path:'C:/repo',sessionIds:[id]}]}};
+  const common={hostId:'6v',name:'Repo',roots:['C:/repo'],position:null};
+  assert.equal(dshConversations(raw,'6v',[{...common,id:'c',agent:'codex'}])[0].project,null);
+  assert.equal(dshConversations(raw,'6v',[{...common,id:'c',agent:'codex'},{...common,id:'d',agent:'dsh'}])[0].project,'d');
 });

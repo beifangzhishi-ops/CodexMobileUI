@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { validHostId } from './types';
 import type { Conversation, HostId } from './types';
-import { obj, type NativeProject } from './nativeProtocol';
+import { obj, projectAgents, type NativeProject } from './nativeProtocol';
 import { fetchSidebarPins, setSidebarPin, parseSidebarPins, type SidebarPin,
   type SidebarPinsSnapshot } from './sidebarPins';
 import { fetchThreadCompletions, parseThreadCompletions, setThreadCompletion,
@@ -195,23 +195,24 @@ export default function DesktopApp() {
   const workbench=useWorkbench();
   const [workbenchSettings,setWorkbenchSettings]=useState<string|null>(null);
   const [workbenchTarget,setWorkbenchTarget]=useState<string|null>(null);
+  const [independentTarget,setIndependentTarget]=useState<NativeProject|null>(null);
   const [globalRulesOpen,setGlobalRulesOpen]=useState(false);
   const [globalRulesBackend,setGlobalRulesBackend]=useState<AgentBackend>('codex');
   const [workbenchError,setWorkbenchError]=useState('');
   const [workbenchCreate,setWorkbenchCreate]=useState(false);
   const [lastTargets,setLastTargets]=useState<Record<string,string>>(()=>{try{return JSON.parse(localStorage.getItem('mobileui:workbench-targets')??'{}')??{};}catch{return {};}});
   useEffect(()=>{try{localStorage.setItem('mobileui:workbench-targets',JSON.stringify(lastTargets));}catch{}},[lastTargets]);
-  const [nativeCreateBackend,setNativeCreateBackend]=useState<AgentBackend>('codex');
-  const [pendingNativeLink,setPendingNativeLink]=useState<{workbenchId:string;host:string;name:string;path:string;backend:AgentBackend;before:string[]}|null>(null);
+  const [nativeCreateBackend,setNativeCreateBackend]=useState<AgentBackend|undefined>();
+  const [pendingNativeLink,setPendingNativeLink]=useState<{workbenchId:string;host:string;projectId:string;backend:AgentBackend}|null>(null);
   const grouped=(host:string,project:string|null,backend:AgentBackend)=>workbench.data.projects.some(p=>belongs(p,host,project,backend));
-  const fullyGrouped=(p:NativeProject)=>grouped(p.hostId,p.id,'codex')&&grouped(p.hostId,p.id,'dsh');
+  const independentAgents=(p:NativeProject)=>projectAgents(p).filter(b=>!grouped(p.hostId,p.id,b));
+  const fullyGrouped=(p:NativeProject)=>independentAgents(p).length===0;
   const currentWorkbenchSettings=workbench.data.projects.find(p=>p.id===workbenchSettings);
   const currentWorkbenchTarget=workbench.data.projects.find(p=>p.id===workbenchTarget);
   useEffect(()=>{
     if(!pendingNativeLink)return;
     const link=pendingNativeLink;
-    const norm=(v:string)=>v.replace(/\\/g,'/').replace(/\/+$/,'').toLowerCase();
-    const matches=projects.filter(p=>p.hostId===link.host&&!link.before.includes(p.id)&&p.name===link.name&&p.roots.some(r=>norm(r)===norm(link.path)));
+    const matches=projects.filter(p=>p.hostId===link.host&&p.id===link.projectId&&p.agent===link.backend);
     const group=workbench.data.projects.find(p=>p.id===link.workbenchId);
     if(matches.length!==1||!group)return;
     setPendingNativeLink(null);
@@ -395,7 +396,7 @@ export default function DesktopApp() {
   const browserNotifications = useBrowserNotifications(view === 'chat' && active
     ? { hostId: active.hostId, threadId: active.id } : null);
   const currentHost = active?.hostId ?? newHost;
-  const currentBackend = active ? (active.backend ?? 'codex') : newBackend;
+  const currentBackend = active ? (isDshSession(active.id) ? 'dsh' : 'codex') : newBackend;
   const dshActive = currentBackend === 'dsh';
   const [openedQuestion,setOpenedQuestion]=useState<string|null>(null);
   const liveQuestions=Object.entries(live.dsh.questions).map(([key,q])=>({...q,key}));
@@ -454,10 +455,11 @@ export default function DesktopApp() {
       updatedAt: currentQuota?.updatedAt ?? 0,
     }));
   }, [currentHost, currentQuota]);
-  const currentProject = active?.project ?? newProject;
+  const currentProject = active ? active.project : newProject;
   const landingProjectName = !active ? (workbench.data.projects.find(p=>belongs(p,currentHost,newProject,currentBackend))?.name??getProjectName(newProject, currentHost)) : undefined;
-  // The unsent new-thread draft belongs to the composer, not a transient chat ID.
-  const draftKey = active ? 'thread:' + conversationKey(active.hostId, active.id) : 'new:draft';
+  // Each unsent draft is scoped to its explicit execution target.
+  const newDraftKey = (host:HostId,project:string|null,backend:AgentBackend)=>'new:'+JSON.stringify([host,project,backend]);
+  const draftKey = active ? 'thread:' + conversationKey(active.hostId, active.id) : newDraftKey(newHost,newProject,newBackend);
   const navigationKey = useRef(draftKey);
   navigationKey.current = draftKey;
   const draft = drafts[draftKey] ?? '';
@@ -544,7 +546,7 @@ export default function DesktopApp() {
     : availableModels.find((item) => item.id === modelByHost[modelPreferenceKey])) ??
     availableModels.find((item) => item.isDefault) ?? availableModels[0];
   const availableEfforts = selectedModel?.efforts ?? [];
-  const effortLabels: Record<string, string> = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: 'Max', ultra: 'Ultra' };
+  const effortLabels: Record<string, string> = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' };
   const desiredEffort = active ? active.reasoningEffort : effortByHost[modelPreferenceKey];
   const effectiveEffort = desiredEffort && availableEfforts.includes(desiredEffort)
     ? desiredEffort : selectedModel?.defaultEffort ?? '';
@@ -642,7 +644,7 @@ export default function DesktopApp() {
     return () => controller.abort();
   }, [dshActive, connected, currentHost, attachmentsDisabled, hasDraftAttachments, pastedImages, pastedDocuments,
     pathHosts, prepareAttachments, readyAttachments, retryUpload]);
-  const canSend = Boolean(draft.trim() || pastedImages.length || pastedDocuments.length);
+  const canSend = !(!active && activeId) && Boolean(draft.trim() || pastedImages.length || pastedDocuments.length);
   const stopMode = isRunning && !canSend;
   const composerBusy = submitting || stopping || goalWorking || pendingPermission !== null || compacting;
   const permissionLabels: Record<PermissionMode, string> = {
@@ -924,7 +926,7 @@ export default function DesktopApp() {
       else if (publicationTarget) { setPublicationTarget(null); event.preventDefault(); }
       else if (renameTarget) { setRenameTarget(null); event.preventDefault(); }
       else if (projectCreateOpen) { setProjectCreateOpen(false); event.preventDefault(); }
-      else if(workbenchCreate||workbenchSettings||workbenchTarget||globalRulesOpen){setWorkbenchCreate(false);setWorkbenchSettings(null);setWorkbenchTarget(null);setGlobalRulesOpen(false);event.preventDefault();}
+      else if(workbenchCreate||workbenchSettings||workbenchTarget||independentTarget||globalRulesOpen){setWorkbenchCreate(false);setWorkbenchSettings(null);setWorkbenchTarget(null);setIndependentTarget(null);setGlobalRulesOpen(false);event.preventDefault();}
       else if (settingsOpen) {
         setSettingsOpen(false); setSettingsProject(null); event.preventDefault();
       }
@@ -960,7 +962,7 @@ export default function DesktopApp() {
       window.removeEventListener('codexdesktop:toggle-sidebar', nativeToggleSidebar);
       window.removeEventListener('codexdesktop:search', nativeSearch);
     };
-  }, [imageViewer, publicationTarget, renameTarget, projectCreateOpen, settingsOpen, quotaDetail, workbenchCreate,workbenchSettings,workbenchTarget,globalRulesOpen,
+  }, [imageViewer, publicationTarget, renameTarget, projectCreateOpen, settingsOpen, quotaDetail, workbenchCreate,workbenchSettings,workbenchTarget,independentTarget,globalRulesOpen,
     searchOpen, contextMenu, inlineRename, chatFind, goalEditor, renaming,
     popup, sidebarOpen, view, sidePanelFor, activeId]);
   useEffect(() => {
@@ -1051,12 +1053,12 @@ export default function DesktopApp() {
     </div>;
   }
 
-  function createNewChat(host = newHost, project: string | null = null) {
-    // Navigating away from an existing chat should not erase the text the user typed.
-    if (active && draft.trim()) {
-      setDrafts((items) => ({ ...items, 'new:draft': draft }));
-    }
-    navigationKey.current = 'new:draft';
+  function createNewChat(host = newHost, project: string | null = null, backend: AgentBackend = 'codex') {
+    // Keep the original target's draft; never copy unsent text to a different Agent.
+    const destination = newDraftKey(host,project,backend);
+    navigationKey.current = destination;
+    if(backend==='dsh')live.enableDsh();
+    setNewBackend(backend);
     setNewHost(host); setNewProject(project); setActiveId(null); setView('chat'); setSidePanelFor(null);
     clearImages(); setPopup(null); setGoal(''); setPlan(false); closeOnMobile();
     window.setTimeout(() => composeRef.current?.focus(), 0);
@@ -1267,7 +1269,7 @@ export default function DesktopApp() {
     toggle(collapsedSections, id, setCollapsedSections);
   }
   function send() {
-    if (sendBusy.current || stopping || pendingPermission || compacting) return;
+    if (sendBusy.current || stopping || pendingPermission || compacting || (activeId && !active)) return;
     if (stopMode) { stopTurn(); return; }
     if (currentStatus !== 'online') { setNotice('电脑尚未连接，消息仍保留在输入框'); return; }
     const value = draft.trim();
@@ -1378,24 +1380,25 @@ export default function DesktopApp() {
           setNotice('下一轮的权限未获确认，草稿和权限选择已保留');
           return;
         }
-        const knownRejection = error instanceof Error && [
+        const knownRejection = error instanceof Error && (error.message.startsWith('QUOTA_GUARD_') || [
           'TEXT_OR_IMAGE_REQUIRED_OR_TOO_LONG', 'IMAGE_FORMAT_OR_SIZE_UNSUPPORTED',
           'DOCUMENT_FORMAT_OR_SIZE_UNSUPPORTED', 'DOCUMENT_REFERENCES_TOO_LONG',
           'QUEUE_IMAGES_UNSUPPORTED', 'PATH_HOSTS_UNAVAILABLE',
           'PATH_RESOLVE_UNCONFIRMED', 'PATH_RESOLVE_FAILED',
-          'PERMISSION_NOT_ALLOWED', 'MODEL_NOT_AVAILABLE', 'EFFORT_NOT_AVAILABLE',
+          'PERMISSION_NOT_ALLOWED', 'MODEL_NOT_AVAILABLE', 'EFFORT_NOT_AVAILABLE', 'RPC_NOT_ALLOWED', 'PROJECT_AGENT_MISMATCH', 'PROJECT_UNAVAILABLE', 'PROJECT_ROOT_UNAVAILABLE',
           'PLAN_MODEL_UNAVAILABLE', 'IMAGE_REQUEST_REJECTED', 'IMAGE_UPLOAD_OFFSET_MISMATCH',
-        ].includes(error.message);
+        ].includes(error.message));
         if (controller.signal.aborted) {
           setOptimisticSubmissions((old) => old.filter((item) => item.id !== localId));
           setNotice('附件上传已取消，草稿和所选文件仍保留');
         } else if (knownRejection) {
           setOptimisticSubmissions((old) => old.filter((item) => item.id !== localId));
-          setNotice('发送未开始，草稿和附件仍在输入框，可修改后重试');
+          setNotice('发送未开始，草稿和附件已保留（'+(error as Error).message+'）');
         } else {
           setOptimisticSubmissions((old) => old.map((item) => item.id === localId
             ? { ...item, status: 'uncertain' } : item));
-          setNotice('服务器未确认发送结果，草稿已保留；请刷新实际记录后再决定是否重发');
+          const reason=error instanceof Error && /^[A-Z][A-Z0-9_]{2,79}$/.test(error.message)?' ('+error.message+')':'';
+          setNotice('服务器未确认发送结果'+reason+'，草稿已保留；请刷新实际记录后再决定是否重试');
         }
       })
       .finally(() => {
@@ -1588,9 +1591,10 @@ export default function DesktopApp() {
     const member=p.members.find(m=>m.backends.some(b=>targetKey(m,b)===key));
     const backend=member?.backends.find(b=>targetKey(member,b)===key);
     if(!member||!backend)return;
-    if(backend==='dsh')live.enableDsh();
-    setNewBackend(backend);setLastTargets(old=>({...old,[p.id]:key}));
-    setWorkbenchTarget(null);createNewChat(member.hostId,member.projectId);
+    const native=projects.find(project=>project.hostId===member.hostId&&project.id===member.projectId);
+    if(native&&!projectAgents(native).includes(backend)){setNotice('PROJECT_AGENT_MISMATCH');return;}
+    setLastTargets(old=>({...old,[p.id]:key}));
+    setWorkbenchTarget(null);createNewChat(member.hostId,member.projectId,backend);
   }
   function startWorkbench(p:WorkbenchProject){
     const targets=p.members.flatMap(m=>m.backends.map(b=>targetKey(m,b)));
@@ -1640,12 +1644,9 @@ export default function DesktopApp() {
       children, onNew: () => startWorkbench(p), showHost: true });
   }
   function launchIndependentProject(project: NativeProject) {
-    const available = (['codex','dsh'] as const).filter(b => !grouped(project.hostId,project.id,b));
-    const backend = available.includes(currentBackend) ? currentBackend : available[0];
-    if (!backend) return;
-    if (backend === 'dsh') live.enableDsh();
-    setNewBackend(backend);
-    createNewChat(project.hostId,project.id);
+    const available = independentAgents(project);
+    if (available.length===1){createNewChat(project.hostId,project.id,available[0]);return;}
+    if(available.length>1)setIndependentTarget(project);
   }
   function projectRow(project: NativeProject) {
     const key = conversationKey(project.hostId, project.id);
@@ -1653,7 +1654,7 @@ export default function DesktopApp() {
       item.hostId === project.hostId && !item.archived &&
       !grouped(item.hostId,item.project,isDshSession(item.id)?'dsh':'codex') &&
       !pinnedIds.includes(conversationKey(item.hostId,item.id)));
-    return sharedProjectRow({ key, name: project.name,
+    return sharedProjectRow({ key, name: project.name+(project.agent?' · '+(project.agent==='dsh'?'DSH':'Codex'):''),
       pin: { type: 'project', hostId: project.hostId, id: project.id }, pinned: pinnedProjectIds.includes(key),
       children, onNew: () => launchIndependentProject(project), showHost: false });
   }
@@ -1851,7 +1852,7 @@ export default function DesktopApp() {
             {!collapsedSections.includes('projects') && <>
             {workbenchError&&<div className="empty-recents" role="alert">{workbenchError}</div>}
             {visibleWorkbenches.filter(p => !pinnedWorkbenchIds.includes(p.id)).map(workbenchRow)}
-            <div className="section-header"><span>独立 Agent 项目</span><button title="创建原生项目" onClick={()=>setProjectCreateOpen(true)}><Plus size={17}/></button></div>
+            <div className="section-header"><span>独立 Agent 项目</span><button title="创建原生项目" onClick={()=>{setNativeCreateBackend(undefined);setProjectCreateOpen(true);}}><Plus size={17}/></button></div>
             {hosts.filter((host) => hostFilter === 'all' || host.id === hostFilter).map((host) => {
               const collapsed = hostCollapsed.includes(host.id);
               return <div className="host-tree" key={host.id}>
@@ -2249,7 +2250,7 @@ export default function DesktopApp() {
                   </button>
                 </div>
                 <div className="composer-actions-right">
-                  {!active && <button type="button" className="composer-host-selector" onClick={() => { if(newBackend==='codex'){live.enableDsh();setNewBackend('dsh');setPlan(false);setGoal('');clearImages();setPermission('default');}else setNewBackend('codex'); setPopup(null); }} title="Agent">{dshActive?'DSH':'Codex'}</button>}
+                  {!active && !newProject ? <button type="button" className="composer-host-selector" onClick={() => { createNewChat(newHost,null,newBackend==='codex'?'dsh':'codex'); setPlan(false);setGoal('');clearImages();setPermission('default');setPopup(null); }} title="Agent">{dshActive?'DSH':'Codex'}</button> : <span className="composer-host-selector" title="Agent">{dshActive?'DSH':'Codex'}</span>}
                   <button data-popup-trigger className="composer-host-selector" onClick={() => setPopup(popup === 'project' ? null : 'project')} title="选择电脑或项目"><Monitor size={14}/>{currentHost}<ChevronDown size={13}/></button>
                   {active && <button type="button"
                     data-popup-trigger="context" className="context-usage-button"
@@ -2333,10 +2334,10 @@ export default function DesktopApp() {
               </div>}
               {popup === 'project' && <div className="popover composer-popover target-popover"><span className="popover-heading">新聊天目标电脑 / 项目</span>
                 {hosts.map((host) => <button key={host.id} onClick={() => { createNewChat(host.id); }}><Monitor size={17}/>{host.displayName}{!active && newHost === host.id && <Check className="check-icon" size={16}/>}</button>)}
-                <div className="popover-divider"/>{projects.filter((p) => p.hostId === currentHost).map((p) =>
-                  <button key={p.id} aria-pressed={!active && newProject === p.id} onClick={() => createNewChat(p.hostId, p.id)}>
-                    <Folder size={16}/>{p.name}{!active && newProject === p.id && <Check className="check-icon" size={16}/>}
-                  </button>)}
+                <div className="popover-divider"/>{projects.filter((p) => p.hostId === currentHost).flatMap(p=>projectAgents(p).map(backend=>
+                  <button key={p.id+':'+backend} aria-pressed={!active && newProject === p.id && newBackend===backend} onClick={() => createNewChat(p.hostId, p.id,backend)}>
+                    <Folder size={16}/>{p.name} · {backend==='dsh'?'DSH':'Codex'}{!active && newProject === p.id && newBackend===backend && <Check className="check-icon" size={16}/>}
+                  </button>))}
                 <p className="popover-footnote">已有会话不可直接更换所属电脑。</p>
               </div>}
             </div>
@@ -2354,6 +2355,10 @@ export default function DesktopApp() {
     {currentWorkbenchTarget&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true">
       <header><strong>{currentWorkbenchTarget.name} · 新建对话</strong><button onClick={()=>setWorkbenchTarget(null)}><X size={20}/></button></header>
       {currentWorkbenchTarget.members.flatMap(m=>m.backends.map(b=>({m,b,key:targetKey(m,b)}))).sort((a,b)=>Number(b.key===(currentWorkbenchTarget.defaultTarget??lastTargets[currentWorkbenchTarget.id]))-Number(a.key===(currentWorkbenchTarget.defaultTarget??lastTargets[currentWorkbenchTarget.id]))).map(({m,b,key})=><button className="workbench-target" key={key} onClick={()=>launchWorkbench(currentWorkbenchTarget,key)}>{m.hostId} · {b==='dsh'?'DSH':'Codex'} · {projects.find(p=>p.hostId===m.hostId&&p.id===m.projectId)?.name??m.projectId}{key===(currentWorkbenchTarget.defaultTarget??lastTargets[currentWorkbenchTarget.id])&&<Check size={16}/>}</button>)}
+    </section></div>}
+    {independentTarget&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true">
+      <header><strong>{independentTarget.name} · Agent</strong><button onClick={()=>setIndependentTarget(null)}><X size={20}/></button></header>
+      {independentAgents(independentTarget).map(backend=><button className="workbench-target" key={backend} onClick={()=>{createNewChat(independentTarget.hostId,independentTarget.id,backend);setIndependentTarget(null);}}>{independentTarget.hostId} · {backend==='dsh'?'DSH':'Codex'}</button>)}
     </section></div>}
     {globalRulesOpen&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true"><header><strong>全局规则</strong><button onClick={()=>setGlobalRulesOpen(false)}><X size={20}/></button></header>
       <label>Agent<select value={globalRulesBackend} onChange={e=>setGlobalRulesBackend(e.target.value as AgentBackend)}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
@@ -2389,9 +2394,10 @@ export default function DesktopApp() {
     {projectCreateOpen && <ProjectCreateDialog
       hosts={hosts.map((host) => host.id)}
       initialHost={currentHost}
+      initialAgent={nativeCreateBackend}
       request={live.request}
       refresh={live.refresh}
-      onCreated={currentWorkbenchSettings?(host,name,path)=>setPendingNativeLink({workbenchId:currentWorkbenchSettings.id,host,name,path,backend:nativeCreateBackend,before:projects.filter(p=>p.hostId===host).map(p=>p.id)}):undefined}
+      onCreated={currentWorkbenchSettings?(host,projectId,backend)=>setPendingNativeLink({workbenchId:currentWorkbenchSettings.id,host,projectId,backend}):(host,projectId,backend)=>createNewChat(host,projectId,backend)}
       onClose={() => setProjectCreateOpen(false)}/>}
     {searchOpen && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setSearchOpen(false); }}>
       <div role="dialog" aria-modal="true" aria-label="搜索所有聊天" className="search-dialog">

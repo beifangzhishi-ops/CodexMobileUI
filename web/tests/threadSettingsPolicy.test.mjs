@@ -182,3 +182,7 @@ test('Custom permission refuses missing, busy and incomplete native thread fixtu
   await assert.rejects(run({ id: 'thread-1', cwd: 'C:\\fixture-project',
     turns: [{ status: 'inProgress' }] }), /THREAD_BUSY/);
 });
+
+test('new native reasoning effort persistent is accepted and remains catalog-validated', () => {
+  assert.equal(valid({threadId:'thread-1',model:'gpt-6.3-astra',effort:'persistent'}),true);
+});

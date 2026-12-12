@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { X, Plus, Trash2, ArrowUp, ArrowDown, Save, RefreshCw, Check, ChevronDown } from 'lucide-react';
-import type { NativeProject } from './nativeProtocol';
+import { projectAgents, type NativeProject } from './nativeProtocol';
 import { isDshSession, type AgentBackend } from './dshProtocol';
 import { PROJECT_THREAD_PREVIEW_LIMIT, nextProjectThreadLimit } from './projectThreadVisibility';
 import { displayedProjectName, validProjectName } from './ProjectCreateDialog';
@@ -31,7 +31,7 @@ function recentFirst<T extends {key:string}>(items:T[],activity:ProjectActivity)
 }
 export function availableAgentProjects(projects:NativeProject[],groups:WorkbenchProject[],activity:ProjectActivity=noActivity){
   const occupied=new Set(groups.flatMap(p=>p.members.flatMap(m=>m.backends.map(b=>targetKey(m,b)))));
-  return recentFirst(projects.flatMap(project=>(['codex','dsh'] as const).map(backend=>({
+  return recentFirst(projects.flatMap(project=>projectAgents(project).map(backend=>({
     project,backend,key:agentProjectKey(project.hostId,project.id,backend),
   }))).filter(item=>!occupied.has(item.key)),activity);
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, Folder, X } from 'lucide-react';
 import { localMessageId } from './browserHelpers';
 import type { HostId } from './types';
+import { obj, type ProjectAgent } from './nativeProtocol';
 
 type Listing = {
   locator: string | null;
@@ -51,15 +52,17 @@ function parseListing(value: unknown): Listing {
 type Props = {
   hosts: readonly HostId[];
   initialHost: HostId;
+  initialAgent?: ProjectAgent;
   request: (host: HostId, method: string, params: Record<string, unknown>) => Promise<unknown>;
   refresh: (host: HostId) => Promise<void>;
   onClose: () => void;
-  onCreated?: (host:HostId,name:string,path:string) => void;
+  onCreated?: (host:HostId,projectId:string,agent:ProjectAgent) => void;
 };
 
 /** Same host-owned directory selector for browser, Android and desktop. */
-export function ProjectCreateDialog({ hosts, initialHost, request, refresh, onClose, onCreated }: Props) {
+export function ProjectCreateDialog({ hosts, initialHost, initialAgent, request, refresh, onClose, onCreated }: Props) {
   const [host, setHost] = useState<HostId>(initialHost);
+  const [agent, setAgent] = useState<ProjectAgent | ''>(initialAgent ?? '');
   const [listing, setListing] = useState<Listing | null>(null);
   const [nameOverride, setNameOverride] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -106,15 +109,17 @@ export function ProjectCreateDialog({ hosts, initialHost, request, refresh, onCl
     navigate(parent);
   };
   const create = async () => {
-    if (creating || !listing?.locator || !validName) return;
+    if (creating || !listing?.locator || !validName || !agent) return;
     setCreating(true);
     setError('');
     if (!idem.current) idem.current = String(Date.now()) + '-' + localMessageId();
     try {
-      await request(host, 'web/projectCreate', {
-        name: trimmedName, locator: listing.locator, idempotencyKey: idem.current,
-      });
-      if(listing.path)onCreated?.(host,trimmedName,listing.path);
+      const result = obj(await request(host, 'web/projectCreate', {
+        name: trimmedName, locator: listing.locator, idempotencyKey: idem.current, agent,
+      }));
+      const projectId = obj(result.project).id;
+      if (typeof projectId !== 'string' || !projectId) throw Error('PROJECT_CREATE_UNCONFIRMED');
+      onCreated?.(host,projectId,agent);
       onClose();
       // The native project mutation was acknowledged; a subsequent list read
       // failure must not turn this into a second create attempt.
@@ -140,6 +145,11 @@ export function ProjectCreateDialog({ hosts, initialHost, request, refresh, onCl
           setHost(event.target.value as HostId); idem.current = '';
         }}>
           {hosts.map((item) => <option value={item} key={item}>{item}</option>)}
+        </select>
+      </label>
+      <label className="project-field">Agent
+        <select value={agent} disabled={creating || !!initialAgent} onChange={event=>{setAgent(event.target.value as ProjectAgent | '');idem.current='';}}>
+          <option value="" disabled>选择 Agent</option><option value="codex">Codex</option><option value="dsh">DSH</option>
         </select>
       </label>
       <label className="project-field">项目名称
@@ -171,7 +181,7 @@ export function ProjectCreateDialog({ hosts, initialHost, request, refresh, onCl
       {error && <p role="alert" className="project-create-error">{error}</p>}
       <footer className="project-create-actions">
         <button disabled={creating} onClick={onClose}>取消</button>
-        <button disabled={creating || loading || !validName || !listing?.locator}
+        <button disabled={creating || loading || !validName || !listing?.locator || !agent}
           onClick={() => { void create(); }}><Check size={17}/>
           {creating ? '创建中…' : '在当前目录创建项目'}</button>
       </footer>

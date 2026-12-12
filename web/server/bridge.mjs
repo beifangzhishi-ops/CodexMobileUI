@@ -120,6 +120,7 @@ async function dshProjectRoot(projectId) {
   const value = await requestLocalGateway('project/read', { projectId });
   const project = value?.project;
   if (project?.id !== projectId || !Array.isArray(project.roots)) throw Error('PROJECT_UNAVAILABLE');
+  if (project.metadata?.['mobileui.agent'] === 'codex') throw Error('PROJECT_AGENT_MISMATCH');
   const first = project.roots[0];
   const path = typeof first === 'string' ? first : first?.path;
   if (typeof path !== 'string' || !/^[A-Za-z]:[\\/]/.test(path)) throw Error('PROJECT_ROOT_UNAVAILABLE');
@@ -871,7 +872,7 @@ function validCollaborationMode(mode, model) {
     validModelIdentifier(settings.model) &&
     settings.model === model &&
     (settings.reasoning_effort === null ||
-      ['minimal','low','medium','high','xhigh','max','ultra'].includes(settings.reasoning_effort)) &&
+      ['minimal','low','medium','high','xhigh','max','ultra','persistent'].includes(settings.reasoning_effort)) &&
     settings.developer_instructions === null;
 }
 function allowedFrame(msg) {
@@ -948,8 +949,8 @@ function allowedFrame(msg) {
         /^r\d{1,2}(?:\/[\w%.-]+){0,13}$/.test(p.locator) && p.locator.length <= 1600);
   }
   if (msg.method === 'web/projectCreate') {
-    return subset(p, ['name', 'locator', 'idempotencyKey']) &&
-      Object.keys(p).length === 3 &&
+    return subset(p, ['name', 'locator', 'idempotencyKey', 'agent']) &&
+      Object.keys(p).length === 4 && ['codex','dsh'].includes(p.agent) &&
       typeof p.name === 'string' && [...p.name.trim()].length >= 1 &&
       [...p.name].length <= 80 && !/[\x00-\x1f]/.test(p.name) &&
       typeof p.locator === 'string' && /^r\d{1,2}(?:\/[\w%.-]+){0,13}$/.test(p.locator) &&
@@ -961,7 +962,7 @@ function allowedFrame(msg) {
   if (msg.method === 'web/start') return subset(p, ['projectId','permissions','approvalsReviewer','model','effort']) &&
     (p.projectId === null || validId(p.projectId)) &&
     (p.model === undefined || validModelIdentifier(p.model)) &&
-    (p.effort === undefined || ['minimal','low','medium','high','xhigh','max','ultra'].includes(p.effort)) &&
+    (p.effort === undefined || ['minimal','low','medium','high','xhigh','max','ultra','persistent'].includes(p.effort)) &&
     (p.effort === undefined || p.model !== undefined) &&
     validPermissions(Object.fromEntries(Object.entries(p).filter(([key]) => ['permissions','approvalsReviewer'].includes(key))));
   if (msg.method === 'initialize') return subset(p, ['clientInfo', 'capabilities']) &&
@@ -1018,7 +1019,7 @@ function allowedFrame(msg) {
     'permissions','approvalsReviewer','collaborationMode']) &&
     validId(p.threadId) && validTextInput(p.input, true) &&
     (p.model === undefined || validModelIdentifier(p.model)) &&
-    (p.effort === undefined || ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(p.effort)) &&
+    (p.effort === undefined || ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(p.effort)) &&
     validPermissions(Object.fromEntries(Object.entries(p).filter(([key]) => ['permissions','approvalsReviewer'].includes(key)))) &&
     validCollaborationMode(p.collaborationMode, p.model);
   if (msg.method === 'turn/steer') return subset(p, ['threadId','input','expectedTurnId']) &&
@@ -1126,6 +1127,7 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
       const result = await internalRequest('project/read', { projectId });
       const project = result?.project;
       if (!project || project.id !== projectId || !Array.isArray(project.roots)) throw Error('PROJECT_UNAVAILABLE');
+      if (project.metadata?.['mobileui.agent'] === 'dsh') throw Error('PROJECT_AGENT_MISMATCH');
       const root = project.roots.map((r) => typeof r === 'string' ? r : r?.path)
         .find((r) => typeof r === 'string' && /^[A-Za-z]:[\\/]/.test(r));
       if (!root) throw Error('PROJECT_ROOT_UNAVAILABLE');
@@ -1365,7 +1367,7 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
         const cwd = await resolveProjectDirectory(msg.params.locator);
         return internalRequest('project/create', {
           name: msg.params.name.trim(), roots: [{ path: cwd }],
-          idempotencyKey: msg.params.idempotencyKey,
+          idempotencyKey: msg.params.idempotencyKey, metadata: {'mobileui.agent': msg.params.agent},
         });
       })().then((result) => safeSend(JSON.stringify({ id: msg.id, result })))
         .catch(() => safeSend(JSON.stringify({ id: msg.id, error: {
@@ -1440,7 +1442,7 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
           message: modelChange ? 'MODEL_UPDATE_REJECTED' : 'PERMISSION_UPDATE_REJECTED' } })));
     } else if (msg.method === 'web/start' && !remotePeer) {
       void prepareStart(msg).then((result) => safeSend(JSON.stringify({ id: msg.id, result })))
-        .catch(() => safeSend(JSON.stringify({ id: msg.id, error: { code: -32000, message: 'THREAD_START_UNCONFIRMED' } })));
+        .catch(error => safeSend(JSON.stringify({ id: msg.id, error: { code: -32000, message: ['PROJECT_AGENT_MISMATCH','PROJECT_UNAVAILABLE','PROJECT_ROOT_UNAVAILABLE','MODEL_NOT_AVAILABLE','EFFORT_NOT_AVAILABLE','PERMISSION_NOT_ALLOWED'].includes(error?.message) ? error.message : 'THREAD_START_UNCONFIRMED' } })));
     } else {
       if (scheduleCalls && msg.method === 'turn/start' && interactiveRequests.size < 128) {
         interactiveRequests.set(msg.id, msg.params.threadId);

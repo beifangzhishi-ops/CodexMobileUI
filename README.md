@@ -738,3 +738,11 @@ common base and per-file synchronization bases, and uses Git file-level
 three-way merge for independent edits. Conflicts require explicit resolution
 against current file revisions. Rule synchronization writes native rule files
 only; it does not inject prompts, modify scheduling, or share memory.
+
+### Agent project routing
+
+New native projects store the selected Agent in native project metadata (`mobileui.agent`).
+Existing projects without this metadata require an explicit Agent selection when both
+targets are available. New drafts are isolated by host, native project ID and Agent;
+existing conversations retain their native session identity. A project tagged for
+one Agent cannot be used to start a conversation on the other.

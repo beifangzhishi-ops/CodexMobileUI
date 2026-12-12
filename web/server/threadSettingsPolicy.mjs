@@ -1,4 +1,4 @@
-const reasoningEfforts = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const reasoningEfforts = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 
 export function validThreadSettingsUpdate(params, validators) {
   const { subset, validId, validModelIdentifier, validPermissions } = validators;

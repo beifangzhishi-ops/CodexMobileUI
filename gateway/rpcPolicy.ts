@@ -152,7 +152,7 @@ function safeParams(method: string, value: unknown): boolean {
       if (p.model !== undefined || p.effort !== undefined) {
         return subset(['threadId', 'model', 'effort']) && id('threadId') &&
           validNativeModelId(p.model) &&
-          (p.effort === undefined || ['minimal','low','medium','high','xhigh','max','ultra'].includes(String(p.effort)));
+          (p.effort === undefined || ['minimal','low','medium','high','xhigh','max','ultra','persistent'].includes(String(p.effort)));
       }
       // Permission updates remain restricted to built-in named profiles.
       return subset(['threadId', 'permissions', 'approvalsReviewer']) && id('threadId') &&
@@ -262,7 +262,7 @@ function safeParams(method: string, value: unknown): boolean {
       if (p.threadId === undefined && p.input === undefined && keys.length === 0) return true;
       return id('threadId') && boundedTurnInput(p.input) &&
         (p.model === undefined || validNativeModelId(p.model)) &&
-        (p.effort === undefined || ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(p.effort))) &&
+        (p.effort === undefined || ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(String(p.effort))) &&
         (p.serviceTierForTurn === undefined || ['default', 'fast'].includes(String(p.serviceTierForTurn))) &&
         (p.permissions === undefined ||
           [':workspace', ':read-only', ':danger-full-access'].includes(String(p.permissions))) &&
@@ -281,7 +281,7 @@ function safeParams(method: string, value: unknown): boolean {
             ['model', 'reasoning_effort', 'developer_instructions'].every((key) => key in s) &&
             validNativeModelId(s.model) &&
             s.model === p.model && s.developer_instructions === null &&
-            (s.reasoning_effort === null || ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+            (s.reasoning_effort === null || ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
               .includes(String(s.reasoning_effort))) &&
             (p.effort === undefined || s.reasoning_effort === p.effort);
         })());

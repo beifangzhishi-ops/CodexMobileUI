@@ -41,7 +41,9 @@ export function useLiveAgents(){
     },
     request,
     send:(host:HostId,id:string|null,project:string|null,value:string,options:SendOptions&{backend?:'codex'|'dsh'}):ReturnType<typeof codex.send>=>
-      (isDshSession(id)||(!id&&options.backend==='dsh'))?dsh.send(host,id,project,value,options):codex.send(host,id,project,value,options),
+      id && options.backend && options.backend !== (isDshSession(id)?'dsh':'codex')
+        ? Promise.reject(Error('PROJECT_AGENT_MISMATCH'))
+        : (isDshSession(id)||(!id&&options.backend==='dsh'))?dsh.send(host,id,project,value,options):codex.send(host,id,project,value,options),
     renameThread:async(host:HostId,id:string,title:string)=>{if(!isDshSession(id))return codex.renameThread(host,id,title);await native(host,'rename',id,{title});await dsh.refresh(host);},
     interrupt:async(host:HostId,id:string)=>{if(!isDshSession(id))return codex.interrupt(host,id);await native(host,'cancel',id);},
     setThreadModel:(host:HostId,id:string,model:string,effort:string)=>isDshSession(id)?dsh.setThreadModel(host,id,model,effort):codex.setThreadModel(host,id,model,effort),

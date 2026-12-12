@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parseSnapshot, applyNotice, parseProjects, parseThreads, parseModels,
+  parseSnapshot, applyNotice, parseProjects, projectAgents, parseThreads, parseModels,
   parseQueue, parsePermissions, parseGoal, displayUserText,
   parseThreadForkResponse,
 } from '../src/nativeProtocol.ts';
@@ -213,4 +213,15 @@ test('native fork response requires a real new thread identity', () => {
   assert.throws(() => parseThreadForkResponse({ thread: { id: '' } }), /INVALID_FORK_RESPONSE/);
   assert.throws(() => parseThreadForkResponse({ thread: { id: 'fork', projectId: 3 } }),
     /INVALID_FORK_RESPONSE/);
+});
+
+test('native project Agent metadata is authoritative; unassigned projects offer explicit choices', () => {
+  const [codex,dsh,unassigned] = parseProjects({data:[
+    {id:'c',name:'Repo',metadata:{'mobileui.agent':'codex'}},
+    {id:'d',name:'Repo',metadata:{'mobileui.agent':'dsh'}},
+    {id:'u',name:'Repo',metadata:{}},
+  ]},'6v');
+  assert.deepEqual(projectAgents(codex),['codex']);
+  assert.deepEqual(projectAgents(dsh),['dsh']);
+  assert.deepEqual(projectAgents(unassigned),['codex','dsh']);
 });
