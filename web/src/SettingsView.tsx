@@ -223,8 +223,8 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
             <option key={id} value={id}>{id}{id === '6v' ? '（主服务器）' : ''}</option>)}
           <option value={MOBILE_VIEWER}>手机 App</option>
         </select>
-        <small>{nativeViewer ? '手机 App 使用系统保存' : '仅保存在当前浏览器，手机 App 模式使用文件下载'}</small>
       </label>
+      <small>{nativeViewer ? '手机 App 使用系统保存' : '仅保存在当前浏览器，手机 App 模式使用文件下载'}</small>
       {networkError && <p role="alert">{networkError}</p>}
       <button type="button" disabled={!networkDirty || networkBusy}
         onClick={() => { void saveNetwork(); }}>

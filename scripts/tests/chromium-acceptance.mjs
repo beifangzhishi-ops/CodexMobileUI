@@ -139,6 +139,47 @@ try {
     }; })()`);
   }
 
+  const settingsPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/settings-layout.chromium.html`);
+  try {
+    await waitUntil(() => settingsPage.evaluate('!!document.querySelector(".runtime-manager summary")'), 'settings fixture');
+    await click(settingsPage, '.runtime-manager summary');
+    await waitUntil(() => settingsPage.evaluate('window.fixtureRuntimeCalls.length === 4 && document.querySelector(".runtime-engine dd").textContent === "0.177.1"'), 'runtime status');
+    await click(settingsPage, '.runtime-toolbar button');
+    await waitUntil(() => settingsPage.evaluate('document.querySelectorAll(".runtime-install").length === 2'), 'runtime check buttons');
+    for (const width of [320, 390, 850]) {
+      await settingsPage.command('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 850 });
+      const layout = await settingsPage.evaluate(`(() => {
+        const dialog = document.querySelector('.shared-settings');
+        const label = dialog.querySelector('input[type=checkbox]').parentElement;
+        const checkbox = label.querySelector('input');
+        const device = dialog.querySelector('small');
+        const host = dialog.querySelector('.path-host-settings');
+        const range = document.createRange();
+        const labelLines = element => {
+          range.selectNode(element.firstChild);
+          return range.getClientRects().length;
+        };
+        return {
+          overflow: [...dialog.querySelectorAll('label, .runtime-engine, .runtime-host, .path-host-settings, .runtime-actions, dd'), dialog].filter(el => el.scrollWidth > el.clientWidth + 1).map(el=>el.className || el.tagName),
+          labelLines: [...dialog.querySelectorAll(':scope > label, .path-host-settings label')].map(labelLines),
+          labelFont: parseFloat(getComputedStyle(label).fontSize),
+          versionFont: parseFloat(getComputedStyle(dialog.querySelector('dd')).fontSize),
+          checkboxWidth: checkbox.getBoundingClientRect().width,
+          separateDeviceNote: device.parentElement === dialog,
+          hostHeight: host.getBoundingClientRect().height,
+          runtimeHeight: dialog.querySelector('.runtime-engine').getBoundingClientRect().height,
+        };
+      })()`);
+      assert.deepEqual(layout.overflow, [], JSON.stringify({width, ...layout}));
+      assert.ok(layout.labelLines.every(n => n === 1), JSON.stringify({width, ...layout}));
+      assert.ok(layout.labelFont >= 15 && layout.versionFont >= 14 && layout.checkboxWidth <= 22 && layout.separateDeviceNote, JSON.stringify({width, ...layout}));
+      assert.ok(layout.hostHeight < 100 && layout.runtimeHeight < 120, JSON.stringify({width, ...layout}));
+      console.log('PASS settings layout', {width, ...layout});
+    }
+    await settingsPage.command('Emulation.setDeviceMetricsOverride', { width:390, height:844, deviceScaleFactor:1, mobile:true });
+    await screenshot(settingsPage, resolve(screenshotDir,'settings-mobile.png'));
+  } finally { settingsPage.close(); }
+
   const projectPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/project-thread-preview.chromium.html`);
   try {
     await waitUntil(async () => (await projectState(projectPage, '6v:project-1')).expanded !== null,
