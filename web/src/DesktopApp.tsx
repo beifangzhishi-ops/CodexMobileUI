@@ -225,6 +225,7 @@ export default function DesktopApp() {
   const getProjectName = (id: string | null, hostId?: HostId) =>
     projects.find((p) => p.id === id && (!hostId || p.hostId === hostId))?.name ?? null;
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [newChatId, setNewChatId] = useState(localMessageId);
   const [sidePanelFor, setSidePanelFor] = useState<string | null>(null);
   const [sideInitialSelection, setSideInitialSelection] = useState<string | undefined>();
   const [sideDrafts, setSideDrafts] = useState<Record<string, string>>({});
@@ -459,13 +460,16 @@ export default function DesktopApp() {
   const landingProjectName = !active ? (currentWorkbench?.name??getProjectName(newProject, currentHost)) : undefined;
   // Each unsent draft is scoped to its explicit execution target.
   const newDraftKey = (host:HostId,project:string|null,backend:AgentBackend)=>'new:'+JSON.stringify([host,project,backend]);
-  const draftKey = active ? 'thread:' + conversationKey(active.hostId, active.id) : newDraftKey(newHost,newProject,newBackend);
-  const navigationKey = useRef(draftKey);
-  navigationKey.current = draftKey;
+  const draftKey = activeId ? 'thread:' + activeId : newDraftKey(newHost,newProject,newBackend);
+  // A new-chat visit is not a reusable target-scoped draft. Its pending
+  // messages belong only to this visit, then to the acknowledged native thread.
+  const submissionKey = activeId ? 'thread:' + activeId : 'new-chat:' + newChatId;
+  const navigationKey = useRef(submissionKey);
+  navigationKey.current = submissionKey;
   const draft = drafts[draftKey] ?? '';
   const visibleLocalSubmissions = useMemo(() => visibleOptimisticSubmissions(
-    optimisticSubmissions, draftKey, active?.messages ?? [],
-  ), [optimisticSubmissions, draftKey, active?.messages]);
+    optimisticSubmissions, submissionKey, active?.messages ?? [],
+  ), [optimisticSubmissions, submissionKey, active?.messages]);
   const optimisticPositions = useMemo(() => positionOptimisticSubmissions(
     visibleLocalSubmissions, active?.messages ?? [],
   ), [visibleLocalSubmissions, active?.messages]);
@@ -1061,8 +1065,9 @@ export default function DesktopApp() {
       setLastTargets(old=>old[group.id]===key?old:{...old,[group.id]:key});
     }
     // Keep the original target's draft; never copy unsent text to a different Agent.
-    const destination = newDraftKey(host,project,backend);
-    navigationKey.current = destination;
+    const id = localMessageId();
+    navigationKey.current = 'new-chat:' + id;
+    setNewChatId(id);
     if(backend==='dsh')live.enableDsh();
     setNewBackend(backend);
     setNewHost(host); setNewProject(project); setActiveId(null); setView('chat'); setSidePanelFor(null);
@@ -1072,6 +1077,7 @@ export default function DesktopApp() {
   function chooseConversation(hostId: HostId, id: string, searchHit?: Conversation) {
     const item = conversations.find((c) => c.hostId === hostId && c.id === id) ?? searchHit;
     if (!item) return;
+    navigationKey.current = 'thread:' + conversationKey(hostId, id);
     setNewBackend(isDshSession(id) ? 'dsh' : 'codex');
     setActiveId(conversationKey(hostId, id)); setNewHost(item.hostId); setNewProject(item.project);
     setSidePanelFor((old) => old === conversationKey(hostId, id) ? old : null);
@@ -1289,6 +1295,7 @@ export default function DesktopApp() {
     setSubmitting(true);
     const sendingHost = currentHost;
     const sendingKey = draftKey;
+    const sendingSubmissionKey = submissionKey;
     const sendingRevision = draftRevisions.current[sendingKey] ?? 0;
     const submittedImageIds = new Set(pastedImages.map((entry) => entry.id));
     const submittedDocumentIds = new Set(pastedDocuments.map((entry) => entry.id));
@@ -1298,7 +1305,7 @@ export default function DesktopApp() {
     const hasAttachments = pastedImages.length + pastedDocuments.length > 0;
     setUploadPhase('sending');
     setOptimisticSubmissions((old) => addOptimisticSubmission(old, {
-      id: localId, hostId: sendingHost, key: sendingKey, text: value,
+      id: localId, hostId: sendingHost, key: sendingSubmissionKey, text: value,
       submittedText: value, imageCount: pastedImages.length, fileCount: pastedDocuments.length,
     }, active?.messages ?? []));
     setUploadProgress(hasAttachments ? (dshActive ? 0 : 100) : null);
@@ -1326,27 +1333,27 @@ export default function DesktopApp() {
         setUploadProgress(total > 0 ? Math.round(received / total * 100) : null),
       onCreated: (threadId) => {
         const newKey = 'thread:' + conversationKey(sendingHost, threadId);
-        if (navigationKey.current === sendingKey) {
+        const stillViewingSend = navigationKey.current === sendingSubmissionKey;
+        if (stillViewingSend) {
           navigationKey.current = newKey;
           setActiveId(conversationKey(sendingHost, threadId));
         }
-        draftRevisions.current[newKey] = draftRevisions.current[sendingKey] ?? sendingRevision;
-        setDrafts((items) => ({ ...items, [newKey]: items[newKey] ?? items[sendingKey] ?? value }));
+        draftRevisions.current[newKey] = stillViewingSend ? draftRevisions.current[sendingKey] ?? sendingRevision : sendingRevision;
+        setDrafts((items) => ({ ...items, [newKey]: items[newKey] ?? (stillViewingSend ? items[sendingKey] : value) ?? value }));
         const nextMentionsKey = mentionScope + ':' + newKey;
         setChosenMentions((old) => ({ ...old,
           [nextMentionsKey]: old[nextMentionsKey] ?? old[mentionSelectionKey] ?? [] }));
         setOptimisticSubmissions((old) => old.map((item) => item.id === localId
-          ? { ...item, key: newKey, originKey: item.originKey ?? item.key } : item));
+          ? { ...item, key: newKey } : item));
       },
       onAccepted: (threadId, turnId, steered) => {
         const acceptedKey = 'thread:' + conversationKey(sendingHost, threadId);
         setOptimisticSubmissions((old) => old.map((item) => item.id === localId
-          ? { ...item, key: acceptedKey, turnId, steered,
-            ...(item.key === acceptedKey ? {} : { originKey: item.originKey ?? item.key }) } : item));
+          ? { ...item, key: acceptedKey, turnId, steered } : item));
       },
     }).then((result) => {
         const resultKey = 'thread:' + conversationKey(sendingHost, result.threadId);
-        const stillViewingSend = navigationKey.current === sendingKey ||
+        const stillViewingSend = navigationKey.current === sendingSubmissionKey ||
           navigationKey.current === resultKey;
         if (stillViewingSend) setActiveId(conversationKey(sendingHost, result.threadId));
         setDrafts((items) => {
@@ -1372,7 +1379,7 @@ export default function DesktopApp() {
         setPastedDocuments(pastedDocumentsRef.current);
         setOptimisticSubmissions((old) => result.queued
           ? old.filter((item) => item.id !== localId)
-          : old.map((item) => item.id === localId ? { ...item, status: 'accepted' } : item));
+          : old.map((item) => item.id === localId ? { ...item, key: resultKey, status: 'accepted' } : item));
         if (stillViewingSend) setPopup(null);
         if (result.goalFailed) setNotice('消息已发送，但目标设置失败，请单独重试');
       }).catch((error: unknown) => {

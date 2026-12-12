@@ -5,7 +5,6 @@ export type OptimisticSubmission = {
   id: string;
   hostId: HostId;
   key: string;
-  originKey?: string;
   precedingMessageId?: string;
   text: string;
   submittedText: string;
@@ -52,7 +51,7 @@ export function visibleOptimisticSubmissions(
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   return previous.filter((item) => {
-    if (item.key !== key && item.originKey !== key) return false;
+    if (item.key !== key) return false;
     // turn/steer shares the active turn ID with earlier user items. It must
     // match by occurrence count, not by that shared turn ID alone.
     if (item.turnId && !item.steered && canonical.some((message) =>
