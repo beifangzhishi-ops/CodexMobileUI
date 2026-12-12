@@ -176,10 +176,11 @@ export class PublicationStore {
       if (!copied.isFile() || copied.size !== info.size) throw Error('file changed during copy');
       const hash = await fileHash(temp);
       const mime = mimeForFileName(meta.name) ?? (await sniffText(temp) ? 'text/plain' : 'application/octet-stream');
+      const createdAt = Date.now();
       const record: Publication = {
         ...meta, status: 'ready', size: info.size, hash, mime,
-        previewKind: previewKindForMime(mime), createdAt: Date.now(),
-        expiresAt: Date.now() + PUBLICATION_RETENTION_MS,
+        previewKind: previewKindForMime(mime), createdAt,
+        expiresAt: createdAt + PUBLICATION_RETENTION_MS,
       };
       await rename(temp, target);
       await this.writeMetadata(record);

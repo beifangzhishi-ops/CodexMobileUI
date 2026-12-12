@@ -43,3 +43,22 @@ test('disconnect invalidates only the old connection and preserves the selected 
   release(); await rejected;
   assert.deepEqual(await next, ['new']);
 });
+
+test('idle history can be released without touching an active, running or pending follow',async()=>{
+  const follow=new DshFollow(),connection={};
+  await follow.select('6v','idle',connection,async()=>[]);
+  await follow.select('noha','running',connection,async()=>[]);
+  let finish;
+  const pending=follow.select('third','loading',connection,async()=>new Promise(resolve=>{finish=resolve;}));
+  const retain=(host,id)=>id==='running';
+  assert.deepEqual(follow.sweepIdle(retain,0,30),[]);
+  assert.deepEqual(follow.sweepIdle(retain,29,30),[]);
+  assert.deepEqual(follow.sweepIdle(retain,30,30),[['6v','idle']]);
+  assert.equal(follow.target('6v'),undefined);
+  assert.equal(follow.target('noha'),'running');
+  assert.equal(follow.target('third'),'loading');
+  finish([]);await pending;
+  assert.deepEqual(follow.sweepIdle(retain,31,30),[]);
+  await follow.select('third','loading',connection,async()=>[]);
+  assert.deepEqual(follow.sweepIdle(retain,61,30),[]);
+});

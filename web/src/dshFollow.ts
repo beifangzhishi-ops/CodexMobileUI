@@ -10,10 +10,12 @@ type Pending<T> = { id: string; connection: object | undefined; frames: unknown[
 export class DshFollow<T> {
   private readonly targets = new Map<string, string>();
   private readonly pending = new Map<string, Pending<T>>();
+  private readonly idleSince = new Map<string, number>();
 
   target(host: string): string | undefined { return this.targets.get(host); }
 
   select(host: string, id: string, connection: object | undefined, load: (input: FollowLoad) => Promise<T>): Promise<T> {
+    this.idleSince.delete(host);
     const existing = this.pending.get(host);
     if (existing?.id === id && existing.connection === connection) return existing.result;
     const previous = this.targets.get(host);
@@ -44,5 +46,21 @@ export class DshFollow<T> {
 
   disconnect(host: string, connection: object): void {
     if (this.pending.get(host)?.connection === connection) this.pending.delete(host);
+    this.idleSince.delete(host);
+  }
+
+  /** Keep active/busy subscriptions; release only after a continuous idle grace period. */
+  sweepIdle(retain: (host: string, id: string) => boolean, now: number, graceMs: number): [string, string][] {
+    const released: [string, string][] = [];
+    for (const [host, id] of this.targets) {
+      if (this.pending.has(host) || retain(host,id)) { this.idleSince.delete(host); continue; }
+      const since = this.idleSince.get(host);
+      if (since === undefined) { this.idleSince.set(host,now); continue; }
+      if (now - since < graceMs) continue;
+      this.targets.delete(host);
+      this.idleSince.delete(host);
+      released.push([host,id]);
+    }
+    return released;
   }
 }

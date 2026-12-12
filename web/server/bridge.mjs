@@ -22,6 +22,7 @@ import {
 } from './publicationPreview.mjs';
 import { VISUALIZE_FRAME_CSP, VISUALIZE_FRAME_VERSION, visualizeFrame } from './visualizeFrame.mjs';
 import { createHostRegistry } from './hostRegistry.mjs';
+import { bridgeConnectionLane, ConnectionAdmission, bridgeHeartbeat } from './connectionAdmission.mjs';
 import { GlobalRulesStore } from './globalRules.mjs';
 import { readDshRules, writeDshRules } from './dshSettings.mjs';
 import { DshHost } from './dshHost.mjs';
@@ -417,7 +418,8 @@ const allowedAssets = new Map([
   ['.png', 'image/png'], ['.ico', 'image/x-icon'],
   ['.woff2', 'font/woff2'], ['.woff', 'font/woff'], ['.ttf', 'font/ttf'],
 ]);
-let currentConnections = 0;
+const connectionAdmission = new ConnectionAdmission();
+const heartbeat = bridgeHeartbeat();
 function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   const x = Buffer.from(a), y = Buffer.from(b);
@@ -1484,17 +1486,19 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
 
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
-  if (currentConnections >= 12) { reject(socket, 429); return; }
   if (coordinator) {
     if (!browserAuthorized(req) || req.headers.origin !== config.origin ||
         (['/api/connect', '/api/dsh'].includes(url.pathname)
           ? !hostRegistry.has(url.searchParams.get('host')) || url.searchParams.size !== 1
           : url.pathname !== '/api/notifications')) { reject(socket); return; }
   } else if (!['/peer', '/peer/dsh'].includes(url.pathname) || url.searchParams.size !== 0 || !privatePeerAuthorized(req)) { reject(socket); return; }
+  const lane = bridgeConnectionLane(coordinator, url.pathname, url.searchParams.get('host'));
+  if (!connectionAdmission.available(lane)) { reject(socket, 429); return; }
   const dshRoute = url.pathname === '/api/dsh' || url.pathname === '/peer/dsh';
   (dshRoute ? dshWss : wss).handleUpgrade(req, socket, head, (client) => {
-    currentConnections++;
-    client.once('close', () => { currentConnections--; });
+    const release = connectionAdmission.acquire(lane);
+    if (!release) { client.close(1013, 'connection capacity'); return; }
+    heartbeat.track(client, release);
     if (coordinator && url.pathname === '/api/notifications') {
       notificationFeed.subscribe(client);
       return;
@@ -1526,6 +1530,7 @@ let dshStopping=false;
 async function stopBridge(){
   if(dshStopping)return;
   dshStopping=true;
+  heartbeat.stop();
   await dshMonitor?.stop().catch(()=>{});
   await dshHost?.stop().catch(()=>{});
   process.exit(0);

@@ -418,6 +418,27 @@ test('isolated Coordinator and peer Agent validate approvals, thread settings an
       await t.test(hostId + ' answers only its own outstanding native requests', () => checkApprovalRelay(socket, nativeHost));
     }
 
+    await t.test('saturated host capacity leaves other hosts and notifications available', async () => {
+      const local=[];
+      for(let i=0;i<8;i++){
+        const socket=await openBridge(coordinatorPort,'6v');local.push(socket);sockets.push(socket);
+      }
+      const headers={Host:'node.example.ts.net:4190',Origin:origin};
+      const rejected=new WebSocket(`ws://127.0.0.1:${coordinatorPort}/api/connect?host=6v`,{headers});
+      sockets.push(rejected);
+      const denied=await new Promise((resolve,reject)=>{
+        rejected.once('error',resolve);
+        rejected.once('open',()=>reject(Error('Ninth same-lane socket was admitted')));
+      });
+      assert.match(denied.message,/429/);
+      for(let i=0;i<8;i++)sockets.push(await openBridge(coordinatorPort,'noha'));
+      const notifications=new WebSocket(`ws://127.0.0.1:${coordinatorPort}/api/notifications`,{headers});
+      sockets.push(notifications);
+      await once(notifications,'open',{signal:AbortSignal.timeout(5000)});
+      const closed=once(local[0],'close',{signal:AbortSignal.timeout(5000)});local[0].close();await closed;
+      sockets.push(await openBridge(coordinatorPort,'6v'));
+    });
+
     for (const host of hostFixtures) {
       const customUpdates = host.calls.filter((item) => item.method === 'thread/settings/update' &&
         item.params.approvalPolicy === 'on-request');

@@ -12,6 +12,7 @@ An unofficial self-hosted Android and browser client for Codex App Server and De
 - Scheduled tasks with offline synchronization, model-free reminders, notifications and Codex quota protection.
 - Independent task synchronization lanes per host and task type; connection-owned attachment preparation and DSH follow lifecycle.
 - Native catalog-owned backend selection, stable sidebar metadata and incremental DSH transcript projection.
+- Independent host/Harness connection budgets, shared browser reconnect lifecycle, and idle DSH history subscription release.
 - Host-local plugin and runtime management. Install the official npm release on the selected host and activate it on the next runtime start.
 - Global AGENTS synchronization per Harness and native project AGENTS editing.
 

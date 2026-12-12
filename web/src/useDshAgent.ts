@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Host, HostId, Conversation } from './types';
+import type { Host, HostId, Conversation, ConversationRef } from './types';
 import type { NativeProject, NativeModel, NativePermission } from './nativeProtocol';
 import { obj } from './nativeProtocol';
 import { hasAbsolutePaths } from './pathHosts';
@@ -7,6 +7,7 @@ import { dshConversations, dshProjects, dshModels, dshSnapshot, dshFrame, dshHis
 import type { PermissionMode, SendOptions } from './useLiveCodex';
 import { approvalKey, type DshApproval } from './approvalState';
 import { DshFollow } from './dshFollow';
+import { HostConnections } from './hostConnections';
 
 type Status = 'connecting' | 'online' | 'offline';
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number };
@@ -21,6 +22,7 @@ const preset = (mode: PermissionMode) => ({ default:'workspace-write', 'read-onl
 
 export function useDshAgent(hosts: Host[]) {
   const peers = useRef(new Map<HostId, Peer>());
+  const poolRef = useRef<HostConnections | null>(null);
   const seq = useRef(0);
   const journals = useRef(new Map<string, DshJournal>());
   const followed = useRef(new DshFollow<ReturnType<typeof dshHistory>['messages']>());
@@ -36,6 +38,10 @@ export function useDshAgent(hosts: Host[]) {
   const childListeners=useRef(new Map<string,(frame:unknown)=>void>());
   const subscribeChild=useCallback((host:HostId,parent:string,child:string,listener:(frame:unknown)=>void)=>{const k=key(host,parent)+':'+child;childListeners.current.set(k,listener);return()=>{if(childListeners.current.get(k)===listener)childListeners.current.delete(k);};},[]);
   const [approvals,setApprovals] = useState<DshApproval[]>([]);
+  const retention = useRef<{visible:ConversationRef|null;busy:boolean}>({visible:null,busy:false});
+  const followState = useRef({conversations,approvals,questions});
+  followState.current={conversations,approvals,questions};
+  const setFollowVisibility=useCallback((visible:ConversationRef|null,busy:boolean)=>{retention.current={visible,busy};},[]);
   const request = useCallback((host: HostId, method: string, params: Record<string,unknown> = {}, timeout=30_000):Promise<unknown> => {
     const p=peers.current.get(host);
     if(!p?.ready||p.ws.readyState!==WebSocket.OPEN) return Promise.reject(Error('DSH_OFFLINE'));
@@ -102,19 +108,37 @@ export function useDshAgent(hosts: Host[]) {
   },[request,apply,control]);
   const hostIds=hosts.map(h=>h.id).sort().join(',');
   useEffect(()=>{
+    const timer=window.setInterval(()=>{
+      const {visible,busy}=retention.current;
+      const state=followState.current;
+      const released=followed.current.sweepIdle((host,id)=>{
+        if(busy||(visible?.backend==='dsh'&&visible.hostId===host&&visible.id===id)||!peers.current.get(host)?.ready)return true;
+        const c=state.conversations.find(row=>row.hostId===host&&row.id===id);
+        return !c||!!c.running||!!c.syncPending||state.approvals.some(a=>a.hostId===host&&a.threadId===id)||
+          Object.values(state.questions).some(q=>q.hostId===host&&q.sessionId===id);
+      },Date.now(),30_000);
+      for(const [host,id] of released){
+        journals.current.delete(key(host,id));
+        void request(host,'unfollow',{sessionId:id}).catch(()=>{});
+      }
+    },5000);
+    return()=>clearInterval(timer);
+  },[request]);
+  useEffect(()=>{
     setApprovals([]);
     setQuestions({});
     let disposed=false;
-    const timers:number[]=[];
     const refreshTimers=new Map<string,number>();
-    const connect=(host:HostId)=>{
-      if(disposed)return;
-      setStatus(s=>({...s,[host]:'connecting'}));
-      const url=new URL('/api/dsh',window.location.href);
-      url.protocol=url.protocol==='https:'?'wss:':'ws:';url.searchParams.set('host',host);
-      const ws=new WebSocket(url);const peer:Peer={ws,ready:false,pending:new Map(),approvals:new Map()};peers.current.set(host,peer);
+    const pool=new HostConnections({
+      url:host=>{
+        const url=new URL('/api/dsh',window.location.href);
+        url.protocol=url.protocol==='https:'?'wss:':'ws:';url.searchParams.set('host',host);return url;
+      },
+      connect(host,ws,attempt,lease){
+      setStatus(s=>({...s,[host]:attempt?'offline':'connecting'}));
+      const peer:Peer={ws,ready:false,pending:new Map(),approvals:new Map()};peers.current.set(host,peer);
       ws.onmessage=ev=>{
-        if (disposed || peers.current.get(host) !== peer) return;
+        if (!lease.current() || peers.current.get(host) !== peer) return;
         let f:Record<string,unknown>;try{f=obj(JSON.parse(ev.data));}catch{return;}
         if(typeof f.id==='number'){
           const p=peer.pending.get(f.id);if(!p)return;
@@ -122,8 +146,8 @@ export function useDshAgent(hosts: Host[]) {
           if(f.error)p.reject(Error(String(f.error)));else p.resolve(f.result);return;
         }
         if(f.type==='ready'){
-          peer.ready=true;setStatus(s=>({...s,[host]:'online'}));
-          void refresh(host).then(()=>{const id=followed.current.target(host);if(id)return select(host,id);}).catch(()=>{});
+          peer.ready=true;lease.ready();setStatus(s=>({...s,[host]:'online'}));
+          void refresh(host).then(()=>{if(!lease.current())return;const id=followed.current.target(host);if(id)return select(host,id);}).catch(()=>{});
           void request(host,'models').then(v=>setModels(s=>({...s,[host]:dshModels(v)}))).catch(()=>{});
           void request(host,'permissions').then(v=>{
             const options=obj(v).options;
@@ -162,22 +186,29 @@ export function useDshAgent(hosts: Host[]) {
           setApprovals(all => all.filter(a => a.hostId !== host || a.id !== f.eventId));
         } else if(f.type==='disconnected')ws.close();
       };
-      ws.onclose=()=>{
+      },
+      disconnect(host,ws,retry){
+        const peer=peers.current.get(host);
+        if(ws&&peer?.ws!==ws)return;
+        if(!peer){if(retry&&!disposed)setStatus(s=>({...s,[host]:'offline'}));return;}
+        peers.current.delete(host);
         peer.ready=false;
         followed.current.disconnect(host,peer);
         for(const p of peer.pending.values()){clearTimeout(p.timer);p.reject(Error('DSH_CONNECTION_LOST'));}
         peer.pending.clear();
+        const timer=refreshTimers.get(host);if(timer!==undefined)clearTimeout(timer);refreshTimers.delete(host);
         if(disposed)return;
         setConversations(all=>all.map(c=>c.hostId===host?{...c,syncPending:true}:c));
         setStatus(s=>({...s,[host]:'offline'}));
         setApprovals(all=>all.filter(a=>a.hostId!==host));
         setQuestions(q=>Object.fromEntries(Object.entries(q).filter(([,v])=>v.hostId!==host)));
-        timers.push(window.setTimeout(()=>connect(host),5000));
-      };
-    };
-    for(const h of hostIds.split(',').filter(Boolean))connect(h);
-    return()=>{disposed=true;timers.forEach(clearTimeout);refreshTimers.forEach(clearTimeout);peers.current.forEach(p=>p.ws.close());peers.current.clear();};
-  },[hostIds,request,refresh,select,apply,control]);
+      },
+      retryDelay:()=>5000,
+    });
+    poolRef.current=pool;
+    return()=>{disposed=true;poolRef.current=null;refreshTimers.forEach(clearTimeout);pool.dispose();peers.current.clear();};
+  },[request,refresh,select,apply,control]);
+  useEffect(()=>{poolRef.current?.setHosts(hostIds.split(',').filter(Boolean));},[hostIds,request,refresh,select,apply,control]);
   const setThreadPermission=async(host:HostId,id:string,mode:PermissionMode)=>{
     const p=preset(mode);if(!p)throw Error('DSH_PERMISSION_UNSUPPORTED');
     await request(host,'permission',{sessionId:id,preset:p});
@@ -242,7 +273,7 @@ export function useDshAgent(hosts: Host[]) {
   const queues=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshQueue(v)]));
   const goals=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshGoal(v)]));
   const threadPermissions=Object.fromEntries(Object.entries(projections).map(([k,v])=>{const value=obj(v.permissions).currentValue;const mode:PermissionMode=value==='workspace-write'?'default':value==='read-only'?'read-only':value==='danger-full-access'?'full-access':'custom';return [k,mode];}));
-  return {status,projects,conversations,models,permissions,approvals,refresh,select,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,
+  return {status,projects,conversations,models,permissions,approvals,refresh,select,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,setFollowVisibility,
     answerQuestion:async(host:HostId,eventId:string,answers:unknown[])=>{await request(host,'questionAnswer',{eventId,answers});setQuestions(q=>{const next={...q};delete next[key(host,eventId)];return next;});},
     replyApproval: async (approval: DshApproval, result: Record<string,unknown>) => {
       const { hostId, id } = approval;

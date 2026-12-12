@@ -372,6 +372,11 @@ export default function DesktopApp() {
   const currentHost = active?.hostId ?? newHost;
   const currentBackend = active?.backend ?? newBackend;
   const dshActive = currentBackend === 'dsh';
+  const setFollowVisibility = live.dsh.setFollowVisibility;
+  useEffect(() => {
+    setFollowVisibility(view === 'chat' && active ? { hostId:active.hostId, backend:active.backend, id:active.id } : null,
+      submitting || stopping || goalWorking || !!forkingThread);
+  }, [active?.hostId, active?.backend, active?.id, view, submitting, stopping, goalWorking, forkingThread, setFollowVisibility]);
   const liveQuestions=Object.entries(live.dsh.questions).map(([key,q])=>({...q,key}));
   const continuedQuestions=Object.entries(live.dsh.projections).flatMap(([key,v])=>{
     const split=key.indexOf(':'),hostId=key.slice(0,split),sessionId=key.slice(split+1);

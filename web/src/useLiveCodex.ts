@@ -27,6 +27,7 @@ import { rememberNewThreadCustomPermission } from './newThreadPermission';
 import { compactionBusy, compactionOutcome, type CompactionJob, type CompactionPhase } from './compaction';
 import { parseNativeApproval, settlesApproval, type NativeApproval } from './approvalState';
 import { resolveRunningSince } from './turnActivity';
+import { HostConnections } from './hostConnections';
 
 type Params = Record<string, unknown>;
 type Frame = { id?: number | string; method?: string; params?: Params; result?: unknown; error?: { message?: string; code?: number }; type?: string };
@@ -439,18 +440,15 @@ export function useLiveCodex() {
   useEffect(() => {
     alive.current = true;
     setApprovals([]);
-    const retryTimers: number[] = [];
-    const sockets = new Set<WebSocket>();
-    function connect(hostId: HostId, attempt = 0) {
-      if (!alive.current) return;
+    let discoveryRetry: number | undefined;
+    const pool = new HostConnections({
+      url: hostId => (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/connect?host=' + hostId,
+      connect(hostId, socket, attempt, lease) {
       setStatus((s) => ({ ...s, [hostId]: attempt ? 'offline' : 'connecting' }));
-      const socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') +
-        location.host + '/api/connect?host=' + hostId);
-      sockets.add(socket);
       const client: Client = { socket, pending: new Map(), approvals: new Map(), seq: 0, ready: false, connectionId: ++connectionSequence.current };
       clients.current.set(hostId, client);
       socket.onmessage = (ev) => {
-        if (!alive.current || clients.current.get(hostId) !== client) return;
+        if (!lease.current() || clients.current.get(hostId) !== client) return;
         let frame: Frame;
         try { frame = JSON.parse(String(ev.data)) as Frame; } catch { return; }
         if (frame.type === 'ready') {
@@ -459,8 +457,9 @@ export function useLiveCodex() {
             clientInfo: { name: 'codex_multi_host_web', title: 'Codex Web', version: '0.1.0' },
             capabilities: { experimentalApi: true, requiredHumanApproval: true },
           }).then(() => {
-            if (!alive.current || clients.current.get(hostId) !== client) return;
+            if (!lease.current() || clients.current.get(hostId) !== client) return;
             socket.send(JSON.stringify({ method: 'initialized', params: {} }));
+            lease.ready();
             setAttachmentConnections(all => ({ ...all, [hostId]: client.connectionId }));
             setStatus((s) => ({ ...s, [hostId]: 'online' }));
             void refreshRateQuota(hostId).catch(() => undefined);
@@ -593,10 +592,20 @@ export function useLiveCodex() {
           }, 600));
         }
       };
-      socket.onclose = () => {
-        sockets.delete(socket);
-        if (!alive.current || clients.current.get(hostId) !== client) return;
+      },
+      disconnect(hostId, socket, retry) {
+        const client = clients.current.get(hostId);
+        if (socket && client?.socket !== socket) return;
+        if (!client) {
+          if (retry && alive.current) setStatus(s => ({ ...s, [hostId]: 'offline' }));
+          return;
+        }
+        clients.current.delete(hostId);
         client.ready = false;
+        client.approvals.clear();
+        for (const entry of client.pending.values()) { clearTimeout(entry.timer); entry.reject(Error('REQUEST_UNCONFIRMED')); }
+        client.pending.clear();
+        if (!alive.current) return;
         setAttachmentConnections(all => ({ ...all, [hostId]: undefined }));
         setStatus((s) => ({ ...s, [hostId]: 'offline' }));
         for (const [key, job] of compactionJobs.current)
@@ -604,14 +613,8 @@ export function useLiveCodex() {
         setConversations((all) => all.map((item) => item.hostId === hostId && item.running
           ? { ...item, syncPending: true } : item));
         setApprovals(all => all.filter(a => a.hostId !== hostId));
-        client.approvals.clear();
-        for (const entry of client.pending.values()) { clearTimeout(entry.timer); entry.reject(Error('REQUEST_UNCONFIRMED')); }
-        client.pending.clear();
-        const delay = Math.min(20_000, 1200 * 2 ** Math.min(attempt, 4));
-        retryTimers.push(window.setTimeout(() => connect(hostId, attempt + 1), delay));
-      };
-      socket.onerror = () => { /* onclose owns reconnection */ };
-    }
+      },
+    });
     const discovery = new AbortController();
     let discovered: Host[] = [];
     async function discover() {
@@ -621,9 +624,9 @@ export function useLiveCodex() {
         discovered = list;
         setStatus(Object.fromEntries(list.map(({ id }) => [id, 'connecting' as const])));
         setHosts(list);
-        for (const { id } of list) connect(id);
+        pool.setHosts(list.map(({ id }) => id));
       } catch {
-        if (!discovery.signal.aborted) retryTimers.push(window.setTimeout(() => void discover(), 3000));
+        if (!discovery.signal.aborted) discoveryRetry = window.setTimeout(() => void discover(), 3000);
       }
     }
     void discover();
@@ -638,11 +641,8 @@ export function useLiveCodex() {
       discovery.abort();
       alive.current = false;
       clearInterval(quotaTimer);
-      retryTimers.forEach(clearTimeout);
-      for (const socket of sockets) socket.close();
-      for (const client of clients.current.values()) {
-        for (const entry of client.pending.values()) { clearTimeout(entry.timer); entry.reject(Error('CONNECTION_CLOSED')); }
-      }
+      clearTimeout(discoveryRetry);
+      pool.dispose();
       clients.current.clear();
       for (const timer of refreshTimer.current.values()) clearTimeout(timer);
       for (const timer of pollQueued.current.values()) clearTimeout(timer);
