@@ -107,7 +107,7 @@ All launcher operations are local to their host. Use existing workspace paths fo
 
 ## Safe startup and switch
 
-1. Build and test the new source with `npm.cmd run check` and `npm.cmd run build:gateway`.
+1. Verify affected source according to AGENTS.md and compile changed Gateway/shared code with `npm.cmd run build:gateway`.
 2. Check the existing Gateway's private `.env`: `CODEX_APP_SERVER_WS` must be `ws://127.0.0.1:45891` before the new Gateway can be started. Preserve the host's private secret and callback values.
 3. Confirm `.state/mobile-tailnet-hosts.json` contains only valid private Tailnet host URLs and that the local Tailscale adapter exposes exactly one address matched by that manifest. The startup orchestrator mirrors `gateway/main.ts`. It never falls back to a wildcard or arbitrary bind.
 4. Run `scripts/install-gateway-task.ps1` from the target host in a normal Windows PowerShell session. It installs and validates the trigger-free Gateway task and the user-logon Startup task without starting them. Review the result before signing out or restarting.

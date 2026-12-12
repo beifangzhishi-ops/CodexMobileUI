@@ -96,16 +96,13 @@ Android 只消费服务端 ID，由 `src/core/nativePublicationDownload.ts` 保�
 
 ## 发布与验证
 
-2026-11-21 的版本为 `0.1.16`、Android versionCode `18`。6v 和 noha 的 Gateway/Web 服务已部署；通过两个主机真实 WebSocket 的 `initialize`、`project/list`、`web/attachment/start` / cancel、`web/projectDirectories`、`web/automation` 列表验收。
+发布版本与验收事项见 docs/roadmap.md，测试策略见 AGENTS.md。Android 仅在明确请求时构建。
 
-Android ARM64 安装包通过稳定构建脚本、版本与包 ID、内置 JS、ARM64、v2 测试签名和 SHA-256 检查，并由 CCM `publish` 直接交付当前 ChatGPT 对话，**不再上传夸克**。当前 APK 的 SHA-256 为 `99A22455AFAC246DC3D1D583F2BE7A62E8DFF25EA9462F867981634636A6CC54`。
-
-电脑 WebSocket 验收不能代替实体机验收。Android 拍照、文件选择、下载/分享、键盘行为及触摸交互仍应在真实设备上测试。只有用户明确要求时才构建新的 APK。
-# 双向 SMB 路径映射（2026-11-21，待部署验收）
+## 双向 SMB 路径映射
 
 - 共享设置保存在 6v `.state/file-path-hosts.json`（仅 IP / 共享名），
   默认 `6v=100.76.74.124/6v1f`、`noha=100.96.30.32/noha`，
-  共享名对应各自 `C:\` 根。电脑桌面壳还保存自己的 localHost 身份。
+  共享名对应各自 `C:\` 根。浏览器独立保存查看者设备偏好。
 - 网页/Android 的用户输入只有在含绝对路径时才调用目标主机的
   `web/pathResolve`。请求经过现有 WebSocket 白名单；目标主机通过 Node
   受限的 stat/access 验证本机和远程 SMB 候选，唯一匹配才变换。

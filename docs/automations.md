@@ -133,10 +133,7 @@ the scheduled trigger, even if its native execution later reports failure.
 - Gateway is compiled with `npm run build:gateway` and launched using the
   existing owned `scripts/gateway-only.ps1` workflow; App Server continues to
   use `scripts/mobile-app-server.ps1` and its isolated `CODEX_HOME`.
-- Run `npm run typecheck:gateway`, `npm run typecheck`, and `npm run test` before
-  updating Gateway. Sandbox child-process restrictions can skip the isolated
-  Git worktree integration test; use a dedicated safe integration environment
-  to verify its Node-to-Git execution path.
+- Select affected Gateway and scheduler tests using AGENTS.md. Real Git worktree integration tests require approved Full Access; run them when affected.
 - Verify Android UX on device, private Tailnet reconnection, real scheduled native
   turns, paused/completed states, and wake-from-reboot handling before
   depending on unattended automation.

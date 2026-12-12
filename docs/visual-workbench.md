@@ -7,7 +7,7 @@ CodexMobileUI 只有一套聊天界面：`web/src/` 中的 React 应用。桌面
 - React 组件、输入框、侧栏和消息正文：编辑 `web/src/`。
 - 布局、配色和移动端断点：编辑 `web/src/desktop.css`。
 - 图标和 Android 启动画面：更新 `assets/`，如需重新生成图标可运行 `scripts/make-visual-icon.py`，图标变更需要下一次明确请求的 APK 构建。
-- 在 6v 运行 `npm.cmd --prefix web run check`、`npm.cmd --prefix web run test` 与 `npm.cmd --prefix web run build`。生产入口为私有 Tailnet 的 `http://100.76.74.124:4190/`，不可将本地 Vite 预览公开到公网。
+- 按 AGENTS.md 选择相关测试；Web 源码修改后运行 `npm.cmd --prefix web run build` 并验证受影响的实际浏览器交互。生产入口为私有 Tailnet 的 `http://100.76.74.124:4190/`，不可将本地 Vite 预览公开到公网。
 
 ## 验证边界
 
