@@ -734,6 +734,12 @@ The owner's original Desktop environment is needed for work during development. 
 
 Workbench and native projects share the same sidebar row, pin, context menu, new-chat and pagination interactions. Workbench pins are coordinator-owned and follow the selected host membership filter; pinned projects are removed from their original sections.
 
+Workbench new-chat opens the last selected linked host, native project and Agent
+directly. Without a remembered selection, it uses the most recent linked
+conversation, then the configured default, then the first member. The composer
+target selector can explicitly switch to another linked Agent project and remembers
+that selection locally per workbench.
+
 The Coordinator owns workbench project membership and order. Each workbench
 aggregates native project conversations across hosts and backend types; task
 submission continues through the selected native project and backend. The
