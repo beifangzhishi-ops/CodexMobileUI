@@ -241,14 +241,14 @@ export default function DesktopApp() {
   const sidebarTouchStart = useRef<{ x: number; y: number } | null>(null);
   const sidebarPullLatest = useRef(0);
   const [popup, setPopup] = useState<Popup>(null);
-  const addMenuRef = useRef<HTMLDivElement>(null);
+  const composerMenuRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const menu = addMenuRef.current;
-    if (popup !== 'add' || !menu) return;
+    const menu = composerMenuRef.current;
+    if (!menu) return;
     const viewport = window.visualViewport;
     const fitMenu = () => {
       const available = menu.getBoundingClientRect().bottom - (viewport?.offsetTop ?? 0) - 12;
-      menu.style.setProperty('--add-menu-height', Math.max(0, available) + 'px');
+      menu.style.setProperty('--composer-menu-height', Math.max(0, available) + 'px');
     };
     const composer = menu.parentElement;
     const observer = new ResizeObserver(fitMenu);
@@ -2196,14 +2196,20 @@ export default function DesktopApp() {
                     multiple hidden disabled={attachmentsDisabled} onChange={handleDocuments}/>
                   <button data-popup-trigger className="composer-tool" title="添加内容" aria-label="添加内容" onClick={() => setPopup(popup === 'add' ? null : 'add')}><Plus size={23}/></button>
                   <button data-popup-trigger className="composer-tool" title="选择权限" aria-label={nextPermission ? "选择权限，下一轮生效" : "选择权限"} onClick={() => setPopup(popup === 'permission' ? null : 'permission')}><CurrentPermissionIcon size={22} color={selectedPermission === 'full-access' ? '#ce922f' : undefined}/></button>
-                  <button data-popup-trigger className="model-selector" title="模型与思考强度" onClick={() => setPopup(popup === 'model' ? null : 'model')}>
-                    <span className="model-selector-text">{selectedModel?.name ?? '选择模型'} · {effortLabels[effectiveEffort] ?? '默认'}</span>
+                  <button data-popup-trigger className="model-selector" title="模型与思考强度" aria-expanded={popup === 'model'} onClick={() => setPopup(popup === 'model' ? null : 'model')}>
+                    <span className="composer-selector-label">
+                      <span className="model-selector-text">{selectedModel?.name ?? '选择模型'}</span>
+                      <small>{effortLabels[effectiveEffort] ?? (effectiveEffort || '默认')}</small>
+                    </span>
                     <ChevronDown size={14}/>
                   </button>
                 </div>
                 <div className="composer-actions-right">
-                  {!active && !newProject ? <button type="button" className="composer-host-selector" onClick={() => { createNewChat(newHost,null,newBackend==='codex'?'dsh':'codex'); setPlan(false);setGoal('');clearImages();setPermission('default');setPopup(null); }} title="Agent">{dshActive?'DSH':'Codex'}</button> : <span className="composer-host-selector" title="Agent">{dshActive?'DSH':'Codex'}</span>}
-                  <button data-popup-trigger className="composer-host-selector" onClick={() => setPopup(popup === 'project' ? null : 'project')} title="选择电脑或项目"><Monitor size={14}/>{currentHost}<ChevronDown size={13}/></button>
+                  {active ? <span className="composer-host-selector" title="当前会话所属 Agent 和电脑">
+                    <span className="composer-selector-label"><span>{dshActive?'DSH':'Codex'}</span><small>{currentHost}</small></span>
+                  </span> : <button data-popup-trigger className="composer-host-selector" aria-expanded={popup === 'project'} onClick={() => setPopup(popup === 'project' ? null : 'project')} title="选择 Agent、电脑或项目">
+                    <span className="composer-selector-label"><span>{dshActive?'DSH':'Codex'}</span><small>{currentHost}</small></span><ChevronDown size={13}/>
+                  </button>}
                   {active && <button type="button"
                     data-popup-trigger="context" className="context-usage-button"
                     aria-label={contextPercent === null ? '上下文窗口，查看详情' : '上下文窗口占用 ' + contextPercent + '%，查看详情'}
@@ -2255,13 +2261,13 @@ export default function DesktopApp() {
                   </button>
                 </div>
               </div>
-              {popup === 'add' && <div ref={addMenuRef} className="popover composer-popover add-popover"><span className="popover-heading">{attachmentsDisabled ? "排队模式只支持文本" : "添加到消息"}</span>
+              {popup === 'add' && <div ref={composerMenuRef} className="popover composer-popover add-popover"><span className="popover-heading">{attachmentsDisabled ? "排队模式只支持文本" : "添加到消息"}</span>
                 <button disabled={attachmentsDisabled} onClick={() => { fileRef.current?.click(); setPopup(null); }}><Image size={18}/>照片</button>
                 <button disabled={attachmentsDisabled} onClick={() => { documentRef.current?.click(); setPopup(null); }}><FileText size={18}/>上传文件</button>
                 {<button onClick={() => { togglePlan(); setPopup(null); }}><ListTodo size={18}/>{displayPlan ? '退出计划模式' : '计划模式'}</button>}
                 {<button onClick={() => { setGoalDraft(displayedGoal); setGoalEditor(true); setPopup(null); }}><Target size={18}/>目标</button>}
               </div>}
-              {popup === 'permission' && <div className="popover composer-popover permission-popover"><span className="popover-heading">{nextPermission && followUpMode === "queue"
+              {popup === 'permission' && <div ref={composerMenuRef} className="popover composer-popover permission-popover"><span className="popover-heading">{nextPermission && followUpMode === "queue"
                 ? "服务器排队消息沿用当前权限" : "审批权限"}</span>
                 {permissionKey && live.customPermissionChanged[permissionKey] && <p className="popover-footnote">上次选择：自定义；当前原生权限已变化。</p>}
                 {((dshActive ? ['default','read-only','full-access'] : ['default','auto-review','read-only','full-access','custom']) as PermissionMode[]).map((mode) => {
@@ -2274,23 +2280,49 @@ export default function DesktopApp() {
                   </button>;
                 })}
               </div>}
-              {popup === 'model' && <div className="popover composer-popover model-popover"><span className="popover-heading">{currentHost} 的真实模型列表</span>
-                {!availableModels.length && <span className="popover-heading">当前电脑暂未返回模型</span>}
-                {availableModels.map((item) => <button key={item.id} disabled={modelChangePending} onClick={() => {
-                  applyModelSelection(item.id, item.defaultEffort ?? item.efforts[0] ?? 'medium');
-                }}><span>{item.name}</span>{selectedModel?.id === item.id && <Check className="check-icon" size={16}/>}</button>)}
-                <div className="popover-divider"/>
-                {availableEfforts.map((item) => <button key={item} disabled={modelChangePending} onClick={() => {
-                  if (selectedModel) applyModelSelection(selectedModel.id, item); setPopup(null);
-                }}>{effortLabels[item] ?? item}{effectiveEffort === item && <Check className="check-icon" size={16}/>}</button>)}
+              {popup === 'model' && <div ref={composerMenuRef} className="popover composer-popover model-popover compact-selector-popover">
+                <div className="selector-menu-fixed">
+                  <span className="popover-heading">思考强度 <span>{selectedModel?.name}</span></span>
+                  <div className="selector-choice-grid effort-choice-grid">
+                    {availableEfforts.map((item) => <button key={item} aria-pressed={effectiveEffort === item} disabled={modelChangePending} onClick={() => {
+                      if (selectedModel) applyModelSelection(selectedModel.id, item); setPopup(null);
+                    }}>{effortLabels[item] ?? item}</button>)}
+                    {!availableEfforts.length && <span className="popover-heading">暂无可选强度</span>}
+                  </div>
+                  <div className="popover-divider"/>
+                  <span className="popover-heading">模型 <span>{currentHost}</span></span>
+                </div>
+                <div className="selector-menu-scroll">
+                  {!availableModels.length && <span className="popover-heading">当前电脑暂未返回模型</span>}
+                  {availableModels.map((item) => <button key={item.id} aria-pressed={selectedModel?.id === item.id} disabled={modelChangePending} onClick={() => {
+                    if (selectedModel?.id !== item.id) applyModelSelection(item.id, item.defaultEffort ?? item.efforts[0] ?? 'medium');
+                  }}><span className="selector-item-name">{item.name}</span>{selectedModel?.id === item.id && <Check className="check-icon" size={16}/>}</button>)}
+                </div>
               </div>}
-              {popup === 'project' && <div className="popover composer-popover target-popover"><span className="popover-heading">新聊天目标电脑 / 项目</span>
-                {hosts.map((host) => <button key={host.id} onClick={() => { createNewChat(host.id); }}><Monitor size={17}/>{host.displayName}{!active && newHost === host.id && <Check className="check-icon" size={16}/>}</button>)}
-                <div className="popover-divider"/>{projects.map(p=>
-                  <button key={p.hostId+':'+p.id} aria-pressed={!active && newHost===p.hostId && newProject === p.id && newBackend===p.agent} onClick={() => createNewChat(p.hostId, p.id,p.agent)}>
-                    <Folder size={16}/>{p.name} · {p.hostId} · {p.agent==='dsh'?'DSH':'Codex'}{!active && newHost===p.hostId && newProject === p.id && newBackend===p.agent && <Check className="check-icon" size={16}/>}
-                  </button>)}
-                <p className="popover-footnote">已有会话不可直接更换所属电脑。</p>
+              {popup === 'project' && !active && <div ref={composerMenuRef} className="popover composer-popover target-popover compact-selector-popover">
+                <div className="selector-menu-fixed">
+                  <span className="popover-heading">无项目聊天</span>
+                  <div className="selector-choice-grid target-choice-grid">
+                    {hosts.flatMap(host => (['codex','dsh'] as const).map(backend => {
+                      const chosen = newHost === host.id && !newProject && newBackend === backend;
+                      return <button key={host.id+':'+backend} aria-pressed={chosen} onClick={() => {
+                        if (chosen) setPopup(null);
+                        else { createNewChat(host.id, null, backend); setPermission('default'); }
+                      }}>{host.displayName} · {backend === 'dsh' ? 'DSH' : 'Codex'}</button>;
+                    }))}
+                  </div>
+                  <div className="popover-divider"/>
+                  <span className="popover-heading">项目</span>
+                </div>
+                <div className="selector-menu-scroll">
+                  {projects.map(p => {
+                    const chosen = newHost === p.hostId && newProject === p.id && newBackend === p.agent;
+                    return <button key={p.hostId+':'+p.agent+':'+p.id} aria-pressed={chosen} onClick={() => {
+                      if (chosen) setPopup(null);
+                      else createNewChat(p.hostId,p.id,p.agent);
+                    }}><Folder size={15}/><span className="selector-item-name">{p.name}</span><small className="selector-project-meta">{p.hostId} · {p.agent==='dsh'?'DSH':'Codex'}</small>{chosen && <Check className="check-icon" size={15}/>}</button>;
+                  })}
+                </div>
               </div>}
             </div>
           </div></div>

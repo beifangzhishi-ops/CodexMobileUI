@@ -65,6 +65,19 @@ test('native model is per-thread and new threads prewarm the chosen model', () =
   assert.match(webApp, /模型或思考强度切换未确认，请刷新会话核对后重试/);
 });
 
+test('composer keeps model effort and native target independently visible and compact', () => {
+  assert.match(webApp, /className="model-selector-text"[^\n]*selectedModel[^\n]*\n\s*<small>\{effortLabels/);
+  assert.match(webApp, /active \? <span className="composer-host-selector"/);
+  assert.match(webApp, /hosts\.flatMap\(host => \(\['codex','dsh'\] as const\)/);
+  assert.match(webApp, /createNewChat\(host.id, null, backend\)/);
+  assert.match(webApp, /createNewChat\(p.hostId,p.id,p.agent\)/);
+  assert.match(webApp, /className="selector-menu-fixed">[\s\S]*?思考强度[\s\S]*?availableEfforts\.map[\s\S]*?className="selector-menu-scroll">[\s\S]*?availableModels\.map/);
+  assert.match(uiStyle, /\.composer-popover button\s*\{[^}]*min-height: 36px/);
+  assert.match(uiStyle, /\.selector-menu-scroll\s*\{[^}]*overflow-y: auto/);
+  assert.match(uiStyle, /\.composer-popover\s*\{[^}]*max-height: min\(550px,var\(--composer-menu-height,70dvh\)\)/);
+  assert.match(webApp, /menu\.style\.setProperty\('--composer-menu-height'/);
+});
+
 test('Android diagnostics and mobile settings remain accessible and scrollable', () => {
   const settings = read('web/src/SettingsView.tsx');
   assert.match(app, /<DiagnosticsPanel visible=\{diagnosticsOpen\}/);
