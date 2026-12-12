@@ -27,6 +27,7 @@ import { promisify } from 'node:util';
 import { WorkbenchStore } from './workbench.mjs';
 import { readDshRules, writeDshRules } from './dshSettings.mjs';
 import { DshHost } from './dshHost.mjs';
+import { RuntimeManagement, validRuntimeRequest, codexRunningVersion } from './runtimeManagement.mjs';
 import { DshCompletionMonitor } from './dshCompletionMonitor.mjs';
 import { attachDshBrowser, relayDshPeer } from './dshBridge.mjs';
 import { manageCodexPlugins, validPluginManagement } from './pluginManagement.mjs';
@@ -110,6 +111,28 @@ let dshHost;
 let dshMonitor;
 const dshNotices=notificationFeed??new NotificationFeed(resolve('.state/dsh-notification-events.json'),id=>id===localHostId);
 const dshMonitorPath=resolve('.state/dsh-notification-monitor.json');
+const runtimeManagement = new RuntimeManagement(process.cwd(), {
+  runningVersion: engine => engine === 'dsh' ? dshHost?.version ?? null : codexRunningVersion(),
+});
+async function runtimeBody(req) {
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) throw Error('RUNTIME_REQUEST_INVALID');
+  const chunks = []; let size = 0;
+  for await (const chunk of req) { size += chunk.length; if (size > 4096) throw Error('RUNTIME_REQUEST_INVALID'); chunks.push(chunk); }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+async function runtimeAccess(hostId, value) {
+  if (!validRuntimeRequest(value)) throw Error('RUNTIME_REQUEST_INVALID');
+  if (hostId === localHostId) return runtimeManagement.request(value);
+  const peer = hostRegistry.get(hostId);
+  if (!peer) throw Error('RUNTIME_HOST_INVALID');
+  const url = new URL('/internal/runtime', peer.peerUrl); url.protocol = 'http:';
+  const response = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + peer.credential, 'Content-Type':'application/json' },
+    body: JSON.stringify(value), redirect:'error', signal: AbortSignal.timeout(value.action === 'check' ? 130000 : 10000) });
+  if (!response.ok) throw Error('RUNTIME_HOST_UNAVAILABLE');
+  const body = await response.json();
+  if (body.error) throw Error(body.error);
+  return body.result;
+}
 function enableDshHost(){
   dshHost??=new DshHost();
   dshMonitor??=new DshCompletionMonitor({host:dshHost,path:dshMonitorPath,emit:event=>dshNotices.observeDsh(localHostId,event)});
@@ -542,6 +565,13 @@ const server = http.createServer((req, res) => {
     })().then(result=>automationReply(res,{result})).catch(e=>automationReply(res,{error:/^[A-Z_]+$/.test(e.message)?e.message:'RULES_UNAVAILABLE'}));
     return;
   }
+  if (!coordinator && req.method === 'POST' && req.url === '/internal/runtime') {
+    if (req.headers.origin || !privatePeerAuthorized(req)) { res.writeHead(403).end(); return; }
+    void runtimeBody(req).then(body => runtimeManagement.request(body))
+      .then(result => automationReply(res, { result }))
+      .catch(error => automationReply(res, { error: /^RUNTIME_[A-Z_]+$/.test(error?.message) ? error.message : 'RUNTIME_UNAVAILABLE' }));
+    return;
+  }
   if (!coordinator && req.method === 'POST' && req.url === '/internal/automation') {
     if (req.headers.origin || !privatePeerAuthorized(req)) { res.writeHead(403).end(); return; }
     void (async () => {
@@ -576,6 +606,17 @@ const server = http.createServer((req, res) => {
   }
   const requestUrl = new URL(req.url ?? '/', 'http://localhost');
   const name = requestUrl.pathname;
+  if (name === '/api/runtime' && req.method === 'POST' && requestUrl.search === '') {
+    if (req.headers.origin !== config.origin || !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
+      res.writeHead(403).end(); return;
+    }
+    void runtimeBody(req).then(body => {
+      if (!body || Object.keys(body).sort().join(',') !== 'action,engine,hostId' || !hostRegistry.has(body.hostId)) throw Error('RUNTIME_REQUEST_INVALID');
+      return runtimeAccess(body.hostId, { action: body.action, engine: body.engine });
+    }).then(result => automationReply(res, { result }))
+      .catch(error => automationReply(res, { error: /^RUNTIME_[A-Z_]+$/.test(error?.message) ? error.message : 'RUNTIME_UNAVAILABLE' }));
+    return;
+  }
   if (name === '/api/automation' && req.method === 'POST' && requestUrl.search === '') {
     if (req.headers.origin !== config.origin || !String(req.headers['content-type'] ?? '').startsWith('application/json')) {
       res.writeHead(403).end(); return;

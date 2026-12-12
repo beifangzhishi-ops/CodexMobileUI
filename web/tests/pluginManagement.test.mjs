@@ -66,6 +66,21 @@ function dshFixture(){
   }};
   return {calls,peer};
 }
+test('DSH retries a reset catalog query once and never retries a mutation',async()=>{
+  const {peer}=dshFixture();
+  const native=peer.call;
+  const counts={};
+  peer.call=async(method,args)=>{
+    counts[method]=(counts[method]??0)+1;
+    if(method==='pluginManager/setBundleEnabled'||(method==='pluginManager/listBundles'&&counts[method]===1))
+      throw Error('fetch failed',{cause:{code:'ECONNRESET'}});
+    return native(method,args);
+  };
+  await assert.rejects(manageDshPlugins(peer,{action:'disable',id:'bundle:@scope/bundle'}),/fetch failed/);
+  assert.equal(counts['pluginManager/listBundles'],2);
+  assert.equal(counts['pluginManager/listPlugins'],1);
+  assert.equal(counts['pluginManager/setBundleEnabled'],1);
+});
 test('DSH manages actual bundles and grouped child plugins and refuses read-only entries',async()=>{
   const {calls,peer}=dshFixture();
   const value=await manageDshPlugins(peer,{action:'list'});

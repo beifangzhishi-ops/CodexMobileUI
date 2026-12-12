@@ -6,6 +6,7 @@ import type { PathHosts } from './pathHosts';
 import { MOBILE_VIEWER, type ViewerDevice } from './viewerDevice';
 import { DshSettingsEditor } from './DshSettingsEditor';
 import { PluginManager } from './PluginManager';
+import { RuntimeManager } from './RuntimeManager';
 
 type Kind = 'globalRules' | 'projectRules' | 'config' | 'plugins' | 'profilePatch';
 type Snapshot = {
@@ -200,6 +201,8 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
         onFollowUpMode(event.target.value as 'steer' | 'queue')}>
         <option value="steer">引导当前任务</option><option value="queue">排队到下一轮</option>
       </select></label>
+      <hr/>
+      <RuntimeManager hosts={hosts}/>
       <hr/>
       <strong className="shared-settings-heading">电脑文件路径映射</strong>
       <p>每台电脑的共享名对应 C 盘。发送绝对路径时会逐台确认文件位置。</p>

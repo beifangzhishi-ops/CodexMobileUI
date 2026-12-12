@@ -12,9 +12,10 @@ Build the Windows backend/Gateway on 6v and transfer only a versioned **Host-onl
   .tmp/noha-host-<version>-<date>/                   # ignored deployment artifact
 
 noha/CodexMobileUI/                                  # single host-only deployment root
-  Start-CodexMobile.cmd, Stop-CodexMobile.cmd, Login-CodexMobile.cmd
-  scripts/{mobile-app-server.ps1,mobile-launcher.ps1,mobile-runtime.js,gateway-only.ps1,install-gateway-task.ps1}
-  dist/gateway/*.js
+  Start-CodexMobile.cmd, Stop-CodexMobile.cmd, Login-CodexMobile.cmd, Login-DshMobile.cmd
+  scripts/{mobile-app-server.ps1,mobile-launcher.ps1,managed-runtime.mjs,gateway-only.ps1,install-gateway-task.ps1}
+  scripts/{web-bridge.mjs,runtimeManagement.mjs,login-dsh.mjs,dshHost.mjs,...}
+  dist/{gateway,shared}/*.js
   node_modules/ws/
   .env                                                # noha-specific secret, never transfer
   .state/, .runtime/                                  # per-host only, never transfer
@@ -28,7 +29,7 @@ renaming this deployment directory.
 
 On 6v run `npm.cmd run typecheck:gateway`, `npm.cmd run build:gateway`, then `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-mobile-host.ps1 -OutputDirectory .tmp\noha-host-<version>-<date>`. The bundle includes neither `.env` nor an auth profile, and has SHA-256 checksums.
 
-Transfer to a new noha release directory, verify checksums and the `ws` module, then stage the *noha-owned* `.env` and persistent OAuth state. The Gateway requires `CODEX_APP_SERVER_WS=ws://127.0.0.1:45891`; preserve the noha HTTPS Funnel origin, approval secret and redirect URI. Start/stop scripts only act on verified processes owned by their exact deployment directory. Never overwrite a live release in place or stop a listener merely by port number.
+Stage the host bundle in a fresh directory under noha’s private `.tmp` and verify the manifest. Keep the local `.env`, `.state`, `.runtime` and native homes in place. The Gateway uses the loopback App Server on 45891. The Agent uses the local peer credential and listens on loopback 4191. Check for running tasks and verify ownership before switching a service. Each host downloads its own npm kernel versions.
 
 The current source installs two user-level Interactive/Limited tasks. The
 on-demand `CodexMobileUI Gateway` task keeps the validated `-Action task-run`
@@ -41,13 +42,9 @@ approved deployment. It safely migrates the matching legacy Gateway logon task
 and refuses mismatched task names. This source change has not been registered
 or run on noha, and the existing live task/service remains untouched.
 
-## Verified on 2026-11-13
+## Runtime verification
 
-- `host-runtime` is a 39-file transfer (~264 KiB), with 38 checksummed files and no mobile app source; all checksum checks passed.
-- noha private App Server: loopback port 45891, verified ownership/readiness, native `initialize`, `thread/list`, `project/list` passed; empty isolated history.
-- noha new Gateway: loopback port 48888, verified ownership/readiness; pilot port 48889 passed before exact-PID old Gateway shutdown.
-- Tailscale Funnel remains `https://noha.tail7c23f0.ts.net:8443 -> http://127.0.0.1:48888`; HTTPS `/health` returned 200 from 6v.
-- **Pending:** independent noha Codex account/device login (`account_present=false`), authenticated mobile OAuth/WSS and actual model turn. Do not call this an end-to-end accepted deployment until those pass.
+Verify Web Agent routing from the Coordinator. The managed Codex probe reads the native project and session catalogs. The isolated DSH probe checks the authenticated Web profile, session operations, plugin list and journal monitor.
 
 For day-to-day operation, use **`Start-CodexMobile.cmd`**, **`Stop-CodexMobile.cmd`**, and **`Login-CodexMobile.cmd`** at noha's single Host-only root. Its private `CODEX_HOME` is `%LOCALAPPDATA%\CodexMobileUI\CodexHome`, separate from Desktop's `%USERPROFILE%\.codex`.
 

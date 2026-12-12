@@ -1,4 +1,4 @@
-# CodexMobileUI 架构（2026-11-21 当前运行状态）
+# CodexMobileUI 架构
 
 ## Browser-local viewer preference (2026-11-27)
 
@@ -38,7 +38,11 @@ Android `src/storage/database.ts` 仍使用原 SQLite 文件 `codexmobileui.db`�
                                       noha Codex App Server 127.0.0.1:45891
 ```
 
-6v、noha 各自拥有独立的 Codex App Server、Gateway（48889，loopback + 自己的 Tailscale IPv4）、`.state`、`.runtime/mobile`、`%LOCALAPPDATA%\CodexMobileUI\CodexHome`、登录凭据、项目和任务调度器数据库。手机保存私有 Tailnet HTTPS 网页入口。原有 6v Gateway 的内网端口 48889 继续提供机器发现。旧的 48888 和公网 8443 Funnel 移动入口已经废弃。
+6v、noha 各自拥有独立的 Codex App Server、Gateway（48889，loopback + 自己的 Tailscale IPv4）、`.state`、`.runtime/managed`、`%LOCALAPPDATA%\CodexMobileUI\CodexHome`、登录凭据、项目和任务调度器数据库。手机保存私有 Tailnet HTTPS 网页入口。原有 6v Gateway 的内网端口 48889 继续提供机器发现。旧的 48888 和公网 8443 Funnel 移动入口已经废弃。
+
+## 内核版本与进程
+
+共享设置通过同源 `POST /api/runtime` 传递主机、内核和操作。Coordinator 在本机执行或通过私有鉴权的 `/internal/runtime` 路由到目标 Agent。主机以每个内核独立的锁串行化安装与选择，浏览器只查询状态、检查最新版本和发起安装。运行版本来自 Codex 原生初始化结果或 DSH 已认证的子进程。版本目录与会话、模型配置、凭据各自独立。
 
 MobileUI 登录启动在源码中拆成两个各主机独立的交互用户、Limited 运行级别
 Windows 计划任务。`CodexMobileUI Gateway` 仅保留已验证的

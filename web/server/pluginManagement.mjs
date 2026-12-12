@@ -174,8 +174,18 @@ function changeResult(r){
 }
 export async function manageDshPlugins(peer,p){
   if(!validPluginManagement(p,'dsh'))throw Error('PLUGIN_REQUEST_INVALID');
+  // The first bundle scan can outlive an idle loopback connection. Retry
+  // only the affected, read-only catalog call within the original budget.
+  const catalog=async method=>{
+    const signal=AbortSignal.timeout(90_000);
+    try{return await peer.call(method,{}, {signal,timeout:90_000});}
+    catch(error){
+      if(signal.aborted||!['ECONNRESET','UND_ERR_SOCKET'].includes(error.cause?.code))throw error;
+      return peer.call(method,{}, {signal,timeout:90_000});
+    }
+  };
   const read=async()=>{
-    const [bundles,plugins]=await Promise.all([peer.call('pluginManager/listBundles'),peer.call('pluginManager/listPlugins')]);
+    const [bundles,plugins]=await Promise.all([catalog('pluginManager/listBundles'),catalog('pluginManager/listPlugins')]);
     if(!Array.isArray(bundles)||!Array.isArray(plugins))throw Error('PLUGIN_CATALOG_INVALID');
     return {bundles,plugins,items:dshRows(bundles,plugins)};
   };

@@ -41,7 +41,7 @@ export function PluginManager({host,backend,online,request,dshRequest,onBusy}:{
     const seq=++installedSeq.current;
     setLoading(true);setError('');
     try{
-      const result=await call({action:backend==='codex'?'listInstalled':'list'});
+      const result=await call({action:backend==='codex'?'listInstalled':'list'},backend==='dsh'?95_000:40_000);
       if(alive.current&&seq===installedSeq.current){setItems(rows(result));setPartial(obj(result).partial===true);}
     }catch{if(alive.current&&seq===installedSeq.current)setError('无法读取原生插件目录，请刷新重试。');}
     finally{if(alive.current&&seq===installedSeq.current)setLoading(false);}

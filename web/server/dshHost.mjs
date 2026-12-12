@@ -1,116 +1,36 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { copyFile, mkdir, readdir, rm, lstat, writeFile, readFile, open } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm, lstat, writeFile, readFile, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 
-const CLI = ['resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js'];
-const EXE = 'DeepSeek Harness.exe';
-const REQUIRED_FILES = [EXE, 'resources/app.asar', 'resources/runtime/primary-runtime/runtime.json', 'resources/runtime/cli/bin/dsh.cmd'];
-const REQUIRED_DIRECTORIES = ['resources/app.asar.unpacked'];
-const SNAPSHOT_ID = /^[a-f0-9]{64}$/;
-const READY = ".mobileui-ready";
 const MAX_FRAME = 16 * 1024 * 1024;
 const SEARCH_PATCH = fileURLToPath(new URL('./dsh-search.patch.yml', import.meta.url));
 
-/** Identify the installed build using only key file metadata. No runtime
- * contents are read to calculate or validate the snapshot ID. */
-async function carrierMetadata(root) {
-  const base=await lstat(root);
-  if(!base.isDirectory()||base.isSymbolicLink())throw Error('DSH_RUNTIME_INCOMPLETE');
-  const sizes=[];
-  const identity=[];
-  for(const name of REQUIRED_FILES){
-    const st=await lstat(join(root,name));
-    if(!st.isFile()||st.isSymbolicLink()||!st.size)throw Error('DSH_RUNTIME_INCOMPLETE');
-    sizes.push(st.size);
-    identity.push([name,st.size,st.mtimeMs,st.ctimeMs]);
-  }
-  for(const name of REQUIRED_DIRECTORIES){
-    const st=await lstat(join(root,name));
-    if(!st.isDirectory()||st.isSymbolicLink())throw Error('DSH_RUNTIME_INCOMPLETE');
-  }
-  return {sizes,snapshotId:createHash('sha256').update(JSON.stringify(identity)).digest('hex')};
-}
-async function checkCarrier(target,source){
-  const metadata=await carrierMetadata(target);
-  if(metadata.sizes.some((size,i)=>size!==source.sizes[i]))throw Error('DSH_RUNTIME_INTEGRITY');
+async function prepareDsh(root) {
+  const { ensureRuntime } = await import(pathToFileURL(join(root, 'scripts', 'managed-runtime.mjs')).href);
+  return ensureRuntime(root, 'dsh');
 }
 
-async function snapshotReady(directory,id){
-  const marker=join(directory,READY);
-  try{
-    const st=await lstat(marker);
-    if(!st.isFile()||st.isSymbolicLink())throw Error("DSH_RUNTIME_MARKER_INVALID");
-    return st.size===id.length&&await readFile(marker,"utf8")===id;
-  }catch(error){if(error.code==="ENOENT")return false;throw error;}
-}
-
-async function copyDshTree(source,target){
-  const files=[];
-  const walk=async(from,to,root=false)=>{
-    if(!root)await mkdir(to);
-    for(const entry of await readdir(from,{withFileTypes:true})){
-      const src=join(from,entry.name),dest=join(to,entry.name);
-      if(entry.isSymbolicLink())throw Error('DSH_RUNTIME_LINK');
-      if(entry.isDirectory())await walk(src,dest);
-      else if(entry.isFile())files.push({src,dest});
-      else throw Error('DSH_RUNTIME_SPECIAL_FILE');
+// The CLI prints the endpoint before it finishes loading the Web profile.
+// Only an unauthenticated GET can be repeated here. A different HTTP status
+// must fail immediately, before sending the one-time launch credential.
+export async function waitForDshAuth(base, signal, request = fetch) {
+  while (true) {
+    signal.throwIfAborted();
+    try {
+      const response = await request(base + '/', {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), redirect: 'manual',
+      });
+      await response.body?.cancel();
+      if (response.status !== 401) throw Error('DSH_HOST_AUTH_NOT_ENFORCED');
+      return;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.name !== 'TimeoutError' && !['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET'].includes(error.cause?.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 300));
     }
-  };
-  await walk(source,target,true);
-  let index=0;
-  const worker=async()=>{
-    while(index<files.length){
-      const {src,dest}=files[index++];
-      const stat=await lstat(src);
-      if(!stat.isFile()||stat.isSymbolicLink())throw Error('DSH_RUNTIME_CHANGED');
-      await copyFile(src,dest,constants.COPYFILE_EXCL);
-    }
-  };
-  const results=await Promise.allSettled(Array.from({length:12},worker));
-  const failed=results.find(r=>r.status==='rejected');
-  if(failed)throw failed.reason;
-}
-
-export async function prepareDshRuntime(source,store,progress=()=>{}){
-  const phase=async(name,action)=>{
-    const start=performance.now();
-    progress({phase:name,status:'start'});
-    try{const result=await action();progress({phase:name,status:'done',ms:Math.round(performance.now()-start)});return result;}
-    catch(error){progress({phase:name,status:'failed',ms:Math.round(performance.now()-start)});throw error;}
-  };
-  const metadata=await phase('installed runtime metadata',()=>carrierMetadata(source));
-  const {snapshotId}=metadata;
-  // The host holds its exclusive lease throughout preparation. The completion
-  // marker, written last, is the only publication boundary: Windows does not
-  // need to rename a freshly copied directory with thousands of files.
-  await mkdir(store,{recursive:true});
-  const storeStat=await lstat(store);
-  if(!storeStat.isDirectory()||storeStat.isSymbolicLink())throw Error('DSH_RUNTIME_STORE');
-  const target=join(store,snapshotId);
-  let existing;
-  try{existing=await lstat(target);}catch(error){if(error.code!=='ENOENT')throw error;}
-  if(existing){
-    if(!existing.isDirectory()||existing.isSymbolicLink())throw Error('DSH_RUNTIME_INTEGRITY');
-    if(await snapshotReady(target,snapshotId)){
-      await phase('existing snapshot check',()=>checkCarrier(target,metadata));
-      return {directory:target,snapshotId};
-    }
-    await phase('remove incomplete snapshot',()=>rm(target,{recursive:true,force:true,maxRetries:3,retryDelay:200}));
-  }
-  await mkdir(target);
-  try{
-    await phase('file copy',()=>copyDshTree(source,target));
-    await phase('copied runtime check',()=>checkCarrier(target,metadata));
-    if((await phase('source metadata recheck',()=>carrierMetadata(source))).snapshotId!==snapshotId)throw Error('DSH_RUNTIME_CHANGED');
-    await phase('mark snapshot ready',()=>writeFile(join(target,READY),snapshotId,{flag:'wx'}));
-    return {directory:target,snapshotId};
-  }catch(error){
-    await rm(target,{recursive:true,force:true,maxRetries:3,retryDelay:200}).catch(()=>{});
-    throw error;
   }
 }
 
@@ -127,30 +47,6 @@ export function canRecoverDshLease(value,isAlive=alive) {
     value.pid!==value.owner&&!isAlive(value.owner)&&!isAlive(value.pid);
 }
 
-/** Keep the verified current carrier and one rollback snapshot. Never touch
- * the installation, Home, staging directories, or any non-snapshot entry. */
-export async function pruneDshRuntimes(store,active) {
-  if(!SNAPSHOT_ID.test(active))throw Error('DSH_RUNTIME_SNAPSHOT_ID');
-  const stat=await lstat(store);
-  if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('DSH_RUNTIME_STORE');
-  const current=await lstat(join(store,active));
-  if(!current.isDirectory()||current.isSymbolicLink()||!await snapshotReady(join(store,active),active))throw Error('DSH_RUNTIME_INTEGRITY');
-  const candidates=[];
-  for(const entry of await readdir(store,{withFileTypes:true})){
-    if(!SNAPSHOT_ID.test(entry.name)||entry.name===active||!entry.isDirectory()||entry.isSymbolicLink())continue;
-    const path=join(store,entry.name),info=await lstat(path);
-    if(!info.isDirectory()||info.isSymbolicLink())continue;
-    candidates.push({name:entry.name,path,at:info.mtimeMs,ready:await snapshotReady(path,entry.name)});
-  }
-  candidates.sort((a,b)=>b.at-a.at||a.name.localeCompare(b.name));
-  const removed=[];
-  const rollback=candidates.find(entry=>entry.ready);
-  for(const entry of candidates.filter(entry=>entry!==rollback)){
-    try{const info=await lstat(entry.path);if(info.isDirectory()&&!info.isSymbolicLink()){await rm(entry.path,{recursive:true,force:true});removed.push(entry.name);}}catch{/* Locked runtimes remain for the next safe start. */}
-  }
-  return removed;
-}
-
 /** One private host process per Web Bridge, never one per browser. */
 export class DshHost {
   #boot = null;
@@ -159,17 +55,17 @@ export class DshHost {
   #lease = null;
   #releasing = null;
   #stopping = false;
-  constructor({ root = process.cwd(), local = process.env.LOCALAPPDATA, prepare = prepareDshRuntime, spawnProcess = spawn, openBrowser = false, progress = () => {} } = {}) {
+  #startup = null;
+  constructor({ root = process.cwd(), local = process.env.LOCALAPPDATA, prepare = prepareDsh, spawnProcess = spawn, openBrowser = false, progress = () => {}, startupTimeout = 240_000 } = {}) {
     if (!local) throw Error('DSH_LOCALAPPDATA_MISSING');
     this.root = resolve(root);
-    this.source = join(local, 'Programs', 'DeepSeek Harness');
     this.home = join(local, 'CodexMobileUI', 'DshHome');
-    this.store = join(this.root, '.runtime', 'dsh');
+    this.store = join(this.root, '.runtime', 'managed', 'dsh');
     this.lock = join(this.root, '.state', 'dsh-host.lock');
     this.prepare = prepare;
     this.spawnProcess = spawnProcess;
     this.openBrowser = openBrowser;
-    this.progress = progress;
+    this.progress = progress; this.startupTimeout = startupTimeout;
   }
   async #acquire() {
     await mkdir(join(this.root, '.state'), { recursive: true });
@@ -206,14 +102,14 @@ export class DshHost {
     if (this.#stopping) throw Error('DSH_HOST_STOPPING');
     if (this.#endpoint && this.#child?.exitCode === null && !this.#child.killed) return this.#endpoint;
     if (this.#boot) return this.#boot;
-    this.#boot = this.#start().finally(() => { this.#boot = null; });
+    this.#boot = this.#start().finally(() => { this.#boot = null; this.#startup = null; });
     return this.#boot;
   }
   async #start() {
     await this.#releasing;
     await this.#acquire();
     try {
-      const { directory, snapshotId } = await this.prepare(this.source, this.store, this.progress);
+      const { executable, args, version } = await this.prepare(this.root);
       if (this.#stopping) throw Error('DSH_HOST_STOPPING');
       await mkdir(this.home, { recursive: true });
       const stat = await lstat(this.home);
@@ -221,25 +117,30 @@ export class DshHost {
       const agents = join(this.home, 'agents');
       await mkdir(agents, { recursive: true });
       if ((await lstat(agents)).isSymbolicLink()) throw Error('DSH_HOME_INVALID');
-      const child = this.spawnProcess(join(directory, EXE), [
-        '--expose-internals', join(directory, ...CLI), '--profile', 'web', '--patch', SEARCH_PATCH,
+      const child = this.spawnProcess(executable, [
+        ...args, '--profile', 'web', '--patch', SEARCH_PATCH,
         '--host', '127.0.0.1', '--port', '0', ...(this.openBrowser ? [] : ['--no-open']),
       ], {
         cwd: this.root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: this.home, DSH_AGENTS_HOME: agents },
+        env: { ...process.env, DSH_HOME: this.home, DSH_AGENTS_HOME: agents },
       });
       this.#child = child;
+      const startup = this.#startup = new AbortController();
+      const signal = AbortSignal.any([startup.signal, AbortSignal.timeout(this.startupTimeout)]);
+      // Never print raw output: native startup logs may contain credentials.
       child.stderr.resume();
+      this.progress({ phase: 'starting', version });
       child.once('exit', () => {
+        startup.abort(Error('DSH_HOST_EXITED'));
         if (this.#child === child) {
-          this.#child = null; this.#endpoint = null;
-          // During startup the catch path retains the lease through pruning.
+          this.#child = null; this.#endpoint = null; this.version = null;
+          // During startup the catch path owns lease cleanup.
           if(!this.#boot)void this.#release().catch(()=>{});
         }
       });
       const boot = new Promise((resolvePromise, reject) => {
         let buffer = '';
-        const timer = setTimeout(() => done(Error('DSH_HOST_START_TIMEOUT')), 45_000);
+        const onAbort = () => done(signal.reason);
         const onError = () => done(Error('DSH_HOST_START_FAILED'));
         const onData = chunk => {
           buffer = (buffer + chunk.toString('utf8')).slice(-16384);
@@ -247,31 +148,33 @@ export class DshHost {
           if (match) done(null, { base: match[1], token: match[2] });
         };
         const done = (error, result) => {
-          clearTimeout(timer);
+          signal.removeEventListener('abort', onAbort);
           child.stdout.off('data', onData);
-          child.off('exit', onError); child.off('error', onError);
+          child.off('error', onError);
           child.stdout.resume();
           if (error) reject(error); else resolvePromise(result);
         };
-        child.stdout.on('data', onData); child.once('exit', onError); child.once('error', onError);
+        signal.addEventListener('abort', onAbort, { once: true });
+        child.stdout.on('data', onData); child.once('error', onError);
       });
       // A process may exit while ownership metadata is still being written.
       void boot.catch(()=>{});
       // Persist ownership, never the launch token or a raw diagnostic stream.
       if (child.pid) await writeFile(this.lock, JSON.stringify({ owner: process.pid, pid: child.pid }));
       const endpoint = await boot;
-      const response = await fetch(endpoint.base + '/', { signal: AbortSignal.timeout(5000), redirect: 'manual' });
-      if (response.status !== 401) throw Error('DSH_HOST_AUTH_NOT_ENFORCED');
+      // The launch line is only endpoint discovery, not the readiness signal.
+      await waitForDshAuth(endpoint.base, signal);
+      const peer = await DshPeer.connect(endpoint, 'none');
+      peer.close();
+      signal.throwIfAborted();
       if(this.#child!==child||child.exitCode!==null||child.killed)throw Error('DSH_HOST_EXITED');
-      if(snapshotId&&resolve(directory)===resolve(this.store,snapshotId))
-        await pruneDshRuntimes(this.store,snapshotId).catch(()=>{});
-      if(this.#child!==child||child.exitCode!==null||child.killed)throw Error('DSH_HOST_EXITED');
+      this.version = version;
       this.#endpoint = endpoint;
+      this.progress({ phase: 'ready', version });
       return endpoint;
     } catch (error) {
-      const child = this.#child;
-      if (child?.pid && alive(child.pid)) child.kill();
-      else await this.#release();
+      await this.#stopChild();
+      if (error.name === 'TimeoutError') throw Error('DSH_HOST_START_TIMEOUT');
       throw error;
     }
   }
@@ -281,7 +184,11 @@ export class DshHost {
   }
   async stop() {
     this.#stopping = true;
+    this.#startup?.abort(Error('DSH_HOST_STOPPING'));
     await this.#boot?.catch(() => {});
+    await this.#stopChild();
+  }
+  async #stopChild() {
     const child = this.#child;
     if (child && child.exitCode === null && !child.killed) {
       await new Promise(resolvePromise => {

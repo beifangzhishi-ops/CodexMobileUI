@@ -2,7 +2,9 @@ import { readFile, stat } from 'node:fs/promises';
 import { dirname, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
-import { DshHost } from '../web/server/dshHost.mjs';
+import { existsSync } from 'node:fs';
+const { DshHost } = await import(existsSync(new URL('./dshHost.mjs', import.meta.url))
+  ? './dshHost.mjs' : '../web/server/dshHost.mjs');
 
 // A linked development worktree must share the production checkout's lease,
 // since both use the same independent DshHome. Host-only deployments use
@@ -22,7 +24,7 @@ try {
 } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
 const host = new DshHost({ root, openBrowser: true, progress: event => {
-  console.log(event.phase + ': ' + event.status + (event.ms === undefined ? '' : ' (' + (event.ms/1000).toFixed(1) + ' s)'));
+  console.log(event.phase + ' DSH ' + event.version);
 } });
 const input = createInterface({ input: process.stdin, output: process.stdout });
 let stopping = false;
@@ -35,7 +37,7 @@ async function stop() {
 process.once('SIGINT', () => void stop());
 process.once('SIGTERM', () => void stop());
 try {
-  console.log('Starting the independent DSH Web profile. First startup may copy the installed runtime.');
+  console.log('Starting the independent DSH Web profile. First startup installs the official npm runtime if needed.');
   console.log('Runtime store: ' + host.store);
   console.log('Independent DshHome: ' + host.home);
   await host.start();

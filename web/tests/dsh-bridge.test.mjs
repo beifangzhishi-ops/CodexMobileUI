@@ -3,62 +3,26 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { prepareDshRuntime, pruneDshRuntimes, canRecoverDshLease } from '../server/dshHost.mjs';
+import { canRecoverDshLease, waitForDshAuth } from '../server/dshHost.mjs';
 import { DshAgentConnection, validDshRequest, validQuestionAnswer } from '../server/dshBridge.mjs';
 import { readDshRules, writeDshRules, settingMutationAllowed } from '../server/dshSettings.mjs';
 
-test('DSH runtime reuses metadata-keyed snapshots and rejects incomplete copies', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'mobileui-dsh-'));
-  try {
-    const source = join(root, 'source'), store = join(root, 'store');
-    for (const file of ['DeepSeek Harness.exe', 'resources/app.asar', 'resources/app.asar.unpacked/native.dll',
-      'resources/runtime/primary-runtime/runtime.json', 'resources/runtime/cli/bin/dsh.cmd']) {
-      const path = join(source, file);
-      await mkdir(dirname(path), { recursive: true }); await writeFile(path, file);
-    }
-    const phases=[];
-    const first = await prepareDshRuntime(source, store, e=>phases.push(e));
-    assert.deepEqual(phases.filter(e=>e.status==='done').map(e=>e.phase),
-      ['installed runtime metadata','file copy','copied runtime check','source metadata recheck','mark snapshot ready']);
-    assert.ok(phases.filter(e=>e.status==='done').every(e=>Number.isFinite(e.ms)&&e.ms>=0));
-    phases.length=0;
-    assert.deepEqual(await prepareDshRuntime(source, store, e=>phases.push(e)), first);
-    assert.deepEqual(phases.filter(e=>e.status==='done').map(e=>e.phase),
-      ['installed runtime metadata','existing snapshot check']);
-    await writeFile(join(first.directory, 'resources', 'app.asar'), 'corrupt');
-    await assert.rejects(prepareDshRuntime(source, store), /DSH_RUNTIME_INTEGRITY/);
-    assert.equal(await readFile(join(source,'resources','app.asar'),'utf8'), 'resources/app.asar');
-    await writeFile(join(source,'resources','app.asar'),'new installed version');
-    const updated=await prepareDshRuntime(source,store);
-    assert.notEqual(updated.snapshotId,first.snapshotId);
-    assert.equal(await readFile(join(updated.directory,'resources','app.asar'),'utf8'),'new installed version');
-    assert.equal(await readFile(join(updated.directory,'.mobileui-ready'),'utf8'),updated.snapshotId);
-    await rm(join(updated.directory,'.mobileui-ready'));
-    await writeFile(join(updated.directory,'incomplete.txt'),'partial');
-    assert.deepEqual(await prepareDshRuntime(source,store),updated);
-    await assert.rejects(readFile(join(updated.directory,'incomplete.txt')), {code:'ENOENT'});
-  } finally { await rm(root, { recursive: true, force: true }); }
+test('DSH cold boot retries loopback readiness but rejects an unprotected endpoint', async () => {
+  let attempts = 0;
+  const signal = AbortSignal.timeout(5000);
+  await waitForDshAuth('http://127.0.0.1:1234', signal, async (url, options) => {
+    assert.equal(url, 'http://127.0.0.1:1234/');
+    assert.equal(options.redirect, 'manual');
+    if (++attempts === 1) throw new DOMException('slow profile', 'TimeoutError');
+    return new Response(null, { status: 401 });
+  });
+  assert.equal(attempts, 2);
+  for (const status of [200, 302, 403]) {
+    await assert.rejects(waitForDshAuth('http://127.0.0.1:1234', signal,
+      async () => new Response(null, { status })), /DSH_HOST_AUTH_NOT_ENFORCED/);
+  }
+  await assert.rejects(waitForDshAuth('http://127.0.0.1:1234', AbortSignal.abort(Error('stopped'))), /stopped/);
 });
-
-test('DSH runtime cleanup preserves current plus rollback and never touches non-runtime entries',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'dsh-cleanup-'));
-  try{
-    const ids=['a','b','c','d'].map(x=>x.repeat(64));
-    for(const id of [...ids,'.stage-pending','notes'])await mkdir(join(root,id));
-    for(const id of ids.slice(0,3))await writeFile(join(root,id,'.mobileui-ready'),id);
-    const removed=await pruneDshRuntimes(root,ids[0]);
-    assert.equal(removed.length,2);
-    assert.ok(!removed.includes(ids[0]));
-    assert.ok(removed.every(id=>ids.slice(1).includes(id)));
-    assert.ok(removed.includes(ids[3]));
-    assert.deepEqual(await readFile(join(root,'notes','test')).catch(e=>e.code),'ENOENT');
-    await writeFile(join(root,'notes','test'),'safe');
-    await writeFile(join(root,'.stage-pending','test'),'safe');
-    assert.equal(await readFile(join(root,'notes','test'),'utf8'),'safe');
-    await assert.rejects(pruneDshRuntimes(root,'invalid'),/DSH_RUNTIME_SNAPSHOT_ID/);
-  }finally{await rm(root,{recursive:true,force:true});}
-});
-
 test('stale lease recovery requires two distinct verifiably dead PIDs',()=>{
   assert.equal(canRecoverDshLease({owner:1,pid:2},()=>false),true);
   assert.equal(canRecoverDshLease({owner:1,pid:2},pid=>pid===2),false);

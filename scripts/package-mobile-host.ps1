@@ -24,9 +24,11 @@ $sourceFiles = @(
   'Start-CodexMobile.cmd',
   'Stop-CodexMobile.cmd',
   'Login-CodexMobile.cmd',
+  'Login-DshMobile.cmd',
+  'scripts\login-dsh.mjs',
   'scripts\mobile-app-server.ps1',
   'scripts\mobile-launcher.ps1',
-  'scripts\mobile-runtime.js',
+  'scripts\managed-runtime.mjs',
   'scripts\gateway-only.ps1',
   'scripts\install-gateway-task.ps1',
   '.env.example'
@@ -51,6 +53,15 @@ foreach ($file in $sourceFiles) {
   New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
   Copy-Item -LiteralPath (Join-Path $root $file) -Destination $target -ErrorAction Stop
 }
+# The Agent and its imported server modules run directly in scripts/ on
+# host-only deployments. Browser assets belong solely to the Coordinator.
+$agentDir = Join-Path $root 'web\server'
+Get-ChildItem -LiteralPath $agentDir -File | Where-Object {
+  $_.Extension -eq '.mjs' -or $_.Name -eq 'dsh-search.patch.yml'
+} | ForEach-Object {
+  $name = if ($_.Name -eq 'bridge.mjs') { 'web-bridge.mjs' } else { $_.Name }
+  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $destination "scripts\$name")
+}
 New-Item -ItemType Directory -Path (Join-Path $destination 'dist') -Force | Out-Null
 Copy-Item -LiteralPath $gatewayDir -Destination (Join-Path $destination 'dist\gateway') -Recurse
 $sharedDir = Join-Path $root 'dist\shared'
@@ -70,18 +81,14 @@ $package = [ordered]@{
   dependencies = @{ ws = $wsVersion }
 }
 $package | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $destination 'package.json') -Encoding utf8
-# Only the runtime-selector script is ESM. Keep dist/gateway as CommonJS.
-'{"type":"module"}' | Set-Content -LiteralPath (Join-Path $destination 'scripts\package.json') -Encoding ascii
-
 @'
 CodexMobileUI Windows Host Runtime
 
 This is a deployment-only bundle. It contains no React Native/Expo/Android source.
-Prerequisite: Windows Codex Desktop installation with a complete Codex runtime,
-Node.js, PowerShell, and a machine-local Tailscale Funnel setup.
+Install Node.js 24.9 or later, npm, PowerShell and private Tailscale access.
+Each host downloads the two kernels from the official npm registry.
 
-1. Create a PRIVATE .env based on .env.example; never copy another host's
-   MOBILE_APPROVAL_SECRET. Keep the target host's existing OAuth secret and origin.
+1. Configure a private .env, Web Agent identity and peer credential on the target host.
 2. For this dedicated App Server, CODEX_APP_SERVER_WS=ws://127.0.0.1:45891.
 3. Run scripts\install-gateway-task.ps1 from this bundle to validate/migrate the
    on-demand Gateway task and the user-logon Startup task. Installation does not
@@ -89,7 +96,7 @@ Node.js, PowerShell, and a machine-local Tailscale Funnel setup.
    asks the Gateway task to run.
 4. Start-CodexMobile.cmd remains the explicit manual start entry.
    Check ownership and existing listeners before switching a live Gateway.
-5. Login-CodexMobile.cmd authenticates the isolated Codex profile (interactive).
+5. Login-CodexMobile.cmd and Login-DshMobile.cmd authenticate each private profile.
 6. Stop-CodexMobile.cmd stops only processes owned by this bundle.
 
 The host's .env, .state, .runtime and CODEX_HOME are NOT part of the bundle.

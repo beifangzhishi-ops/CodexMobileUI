@@ -2,6 +2,12 @@
 
 An unofficial, self-hosted client for Codex App Server and DeepSeek Harness on Android and the web, with Windows hosts. It shares one React chat interface across both clients and uses each host's existing Codex projects, conversations and model access.
 
+## 内核管理
+
+打开 **电脑与设置 → 内核管理**，逐台查看 Codex 和 DSH 的运行版本、下次启动版本和 npm 官方最新版本。点击 **检查全部更新**，在需要更新的内核旁点击 **安装更新**。下载和校验在对应电脑上执行，安装完成后当前对话继续运行，下次启动该内核时切换版本。
+
+每台主机从官方 npm 仓库安装 `@openai/codex` 和 `@deepseek-ai/dsh`，使用各自的 CodexHome 和 DshHome。DSH 跟随官方 latest 标签，版本号可包含 rc。详见[主机运行手册](docs/mobile-host.md)。
+
 ## Overview
 
 The Web Coordinator supports a private configuration-driven host roster. The
@@ -264,7 +270,7 @@ intentionally **not** included.
 
 ## Windows desktop app (retired 2026-11-27)
 
-The standalone Electron Windows client and portable EXE packaging have been retired. Windows users use the responsive Web UI in a browser; the Windows Gateway and official Codex Desktop runtime integration are unchanged.
+Windows users access the shared responsive UI in a browser. Host services use their own managed npm kernels.
 
 ## 2026-11-21 聊天跳转最新消息
 
@@ -583,7 +589,7 @@ Personal Android front end for a **dedicated Codex App Server** running on a Win
 
 Gateway attachment uploads are kept in the checkout's ignored `.state/mobile-uploads/` directory, not in the App Server's separate `%LOCALAPPDATA%` Codex home. Uploads remain host-generated, extension/size constrained and private to the local Gateway. Filesystem failures report a storage error rather than mislabeling them as an invalid file format. On 6v, the Gateway now starts through an independent Windows user scheduled task, not as a CCM-sandboxed child process: its running process was verified with `TokenIsRestricted=0` and a healthy loopback listener. The current source uses two Interactive/Limited tasks: the trigger-free `CodexMobileUI Gateway` remains the validated on-demand `-Action task-run` launcher, while `CodexMobileUI Startup` owns the user-logon trigger, starts and verifies the isolated App Server, waits for exactly one configured local Tailscale IPv4, and then launches the Gateway. `scripts/install-gateway-task.ps1` installs both, safely migrates the validated legacy Gateway logon trigger, and gives startup only a one-minute, three-restart retry. This source-only change has not registered or run tasks on 6v or noha, so their live task definitions remain the earlier 2026-11-13 deployment until the owner runs the installer and verifies the result.
 
-**noha deployment (2026-11-13):** noha now has one Host-only installation directly at `C:\Users\noha\Documents\ChatGPT\CodexMobileUI`. The redundant `host-runtime/` was retired, and Android/Web source, development dependencies and extra runtime were removed. Its locally retained `.runtime/mobile` files matched the old copy, and its active private `.env` and OAuth state were moved into the root without changing them. The root App Server and Gateway are healthy on 45891/48888; both run with normal Windows user tokens (`TokenIsRestricted=0`), and the Gateway starts from an interactive Limited Windows scheduled task. The noha source tree is no longer a Git checkout; 6v remains the only full development source. This is local host verification, not public Funnel or physical-phone end-to-end acceptance.
+noha runs the host services and Web Agent from a single private installation. 6v owns the source tree and builds. See [Host-only deployment](docs/noha-host-only.md).
 
 ## Current status (2026-11-13; Android 0.1.7 source / 0.1.6 verified release)
 
@@ -593,7 +599,7 @@ Gateway attachment uploads are kept in the checkout's ignored `.state/mobile-upl
 
 - **0.1.7 sidebar pull-to-refresh:** The native sidebar `ScrollView` now exposes Android/iOS `RefreshControl`, using a dark circular activity indicator below the fixed header. A completed pull calls the existing authenticated `session.refresh()` to reload native threads, archived threads, active messages and projects; offline pull requests reconnection instead of pretending to fetch data. The gesture is guarded against duplicate in-flight refreshes. On-device swipe and indicator placement still require physical verification.
 
-- The Windows host source now implements an independently managed App Server and a private `CODEX_HOME`. It draws executables from the installed Codex Desktop runtime but **does not launch the Desktop app or share its live process**.
+- Each Windows host runs the selected official Codex package with its private `CODEX_HOME`.
 - Default private data home: `%LOCALAPPDATA%\CodexMobileUI\CodexHome`. The everyday Desktop profile `%USERPROFILE%\.codex` is untouched. No existing sessions, projects, configuration or model credentials are copied.
 - Direct native backend: `ws://127.0.0.1:45891`, Gateway: `127.0.0.1:48888`, owner-authorized HTTPS Funnel: port `8443` -> Gateway. Backend is loopback-only.
 - On **6v**, the private App Server is running from a separately copied Codex runtime with its own logged-in profile; native account/read returns **account_present=true**. The independently owned Gateway is healthy at 48888, forwarding only to private App Server 45891. Real public HTTPS Funnel 8443 passed OAuth wrong-secret retry, PKCE token exchange, authenticated WSS, thread/list and thread/read. One real model turn was completed and its user/assistant messages were read back from the private profile and again through the authenticated public Funnel. This proves host-side inference and public readback, **not a physical Android UI test**.
@@ -614,7 +620,7 @@ Android client (HTTPS/WSS + OAuth)
           |
   native Codex App Server 127.0.0.1:45891
           | CODEX_HOME=%LOCALAPPDATA%\CodexMobileUI\CodexHome
-          | codex.exe copied from a verified Desktop installation
+          | official @openai/codex Windows vendor package
           |
     MobileUI-only projects and session history
 ```
@@ -686,7 +692,7 @@ Not yet validated on a physical device: first-send/project/move/title flows, on-
 - `Login-CodexMobile.cmd`: separate native Codex login into the private data home.
 - `scripts/mobile-launcher.ps1`: explicit start/stop/status orchestration.
 - `scripts/mobile-app-server.ps1`: private backend ownership, runtime selection and health. Under restricted CCM, ownership requires private kernel path + PID file birth time + verified loopback listener instead of unavailable WMI command-line inspection.
-- A fresh healthy App Server start automatically removes unused MobileUI-owned kernel copies from `.runtime/mobile`. The current copy and copies used by any running Codex executable are preserved; Desktop installations, caches and Codex data homes are outside cleanup.
+- Each host keeps its verified versions under `.runtime/managed`. The launcher reads the selected version at process start.
 - `scripts/probe-private-backend.mjs` / `npm.cmd run probe:private`: read-only local initialize, project/thread counts and native account-presence check without displaying user records.
 - `scripts/gateway-only.ps1`: authenticated Gateway lifecycle. Its private `.env` must specify `CODEX_APP_SERVER_WS=ws://127.0.0.1:45891` before a new Gateway is started.
 - `scripts/install-gateway-task.ps1`: idempotently install or migrate the on-demand Gateway task and the user-logon Startup task. Run it only from an explicitly authorized host setup session. It does not start either task.

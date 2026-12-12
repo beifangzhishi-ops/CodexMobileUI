@@ -105,6 +105,12 @@ test('isolated Coordinator and peer Agent validate thread settings and independe
   await cp(resolve(repo, 'dist/gateway'), resolve(fixture, 'dist/gateway'), { recursive: true });
   await cp(resolve(repo, 'dist/shared'), resolve(fixture, 'dist/shared'), { recursive: true });
   await cp(resolve(repo, 'web/server'), resolve(fixture, 'web/server'), { recursive: true });
+  for (const root of [fixture, resolve(fixture, 'web')]) {
+    await mkdir(resolve(root, 'scripts'), { recursive:true });
+    await cp(resolve(repo, 'scripts/managed-runtime.mjs'), resolve(root, 'scripts/managed-runtime.mjs'));
+  }
+  await mkdir(resolve(fixture, 'web/.runtime/managed/dsh'), { recursive:true });
+  await writeFile(resolve(fixture, 'web/.runtime/managed/dsh/.operation.lock'), 'test');
   await cp(resolve(repo, 'node_modules/ws'), resolve(fixture, 'node_modules/ws'), { recursive: true });
   await cp(resolve(fixture, 'dist'), resolve(fixture, 'web/dist'), { recursive: true });
   await cp(resolve(fixture, 'node_modules/ws'), resolve(fixture, 'web/node_modules/ws'), { recursive: true });
@@ -267,6 +273,28 @@ test('isolated Coordinator and peer Agent validate thread settings and independe
     coordinator = startBridge(fixture, 'coordinator', coordinatorPort, coordinatorReady, preload,
       agentPort, localNativePort, schedulerFixtures[0].port);
     await waitForReady(coordinator, coordinatorReady);
+
+    const runtime = (body, site = origin) => new Promise((ok, fail) => {
+      const req = httpRequest({ host:'127.0.0.1', port:coordinatorPort, path:'/api/runtime', method:'POST',
+        headers:{ Host:'node.example.ts.net:4190', Origin:site, 'Content-Type':'application/json' } }, res => {
+        let text = '';
+        res.on('data', part => { text += part; });
+        res.on('end', () => ok({ status:res.statusCode, body:text && JSON.parse(text) }));
+        res.on('error', fail);
+      });
+      req.on('error', fail);
+      req.end(JSON.stringify(body));
+    });
+    const query = { hostId:'6v', engine:'dsh', action:'status' };
+    assert.equal((await runtime(query, 'https://untrusted.example')).status, 403);
+    assert.equal((await fetch('http://127.0.0.1:' + agentPort + '/internal/runtime', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:'{}',
+    })).status, 403);
+    assert.equal((await runtime({ ...query, hostId:'unknown' })).body.error, 'RUNTIME_REQUEST_INVALID');
+    assert.equal((await runtime({ ...query, version:'2.0.0' })).body.error, 'RUNTIME_REQUEST_INVALID');
+    assert.equal((await runtime({ ...query, action:'install' })).body.error, 'RUNTIME_CHECK_REQUIRED');
+    assert.equal((await runtime(query)).body.result.installing, false);
+    assert.equal((await runtime({ ...query, hostId:'noha' })).body.result.installing, true);
 
     // No browser WebSocket is opened for any of these requests.
     const task = { name: 'fixture reminder', prompt: 'offline reminder', projectId: '', modelMode: 'none',

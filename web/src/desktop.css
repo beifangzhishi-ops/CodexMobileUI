@@ -668,6 +668,35 @@ button:hover { transition: background-color 100ms; }
 .shared-settings option { background: var(--menu); }
 .shared-settings hr { width: 100%; border: 0; border-top: 1px solid var(--stroke); margin: 4px 0; }
 .shared-settings-heading { font-size: 14px; }
+.runtime-manager { font-size: 13px; min-width: 0; }
+.runtime-manager summary { cursor: pointer; list-style: none; font-weight: 600; font-size: 14px;
+  display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
+.runtime-manager summary::-webkit-details-marker { display: none; }
+.runtime-manager[open] summary svg { transform: rotate(180deg); }
+.runtime-toolbar,.runtime-actions { display: flex; align-items: center; gap: 8px; }
+.runtime-toolbar { margin: 6px 0 12px; justify-content: space-between; flex-wrap: wrap; }
+.runtime-manager p { font-size: 12px; line-height: 1.6; color: var(--muted); margin: 0; }
+.runtime-manager button { display: inline-flex; gap: 5px; align-items: center; min-height: 34px;
+  background: var(--surface); border: 1px solid var(--stroke); border-radius: 8px;
+  font-size: 12px; padding: 6px 10px; white-space: nowrap; }
+.runtime-manager button:enabled:hover { border-color: var(--accent); }
+.runtime-manager .runtime-install { background: var(--accent); color: white; border-color: transparent; }
+.runtime-host { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); margin-top: 10px;
+  border: 1px solid var(--stroke); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.runtime-host > strong { grid-column: 1/-1; background: var(--composer); padding: 8px 12px; overflow-wrap: anywhere; }
+.runtime-engine { min-width: 0; padding: 10px 12px; }
+.runtime-engine + .runtime-engine { border-inline-start: 1px solid var(--stroke); }
+.runtime-actions strong { margin-inline-end: auto; font-size: 14px; }
+.runtime-engine dl { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; margin: 9px 0 0; }
+.runtime-engine dt { color: var(--muted); font-size: 11px; }
+.runtime-engine dd { margin: 4px 0 0; font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.runtime-engine p:not(:empty) { margin-top: 8px; color: var(--soft); }
+@media (max-width: 660px) {
+  .runtime-host { grid-template-columns: minmax(0,1fr); }
+  .runtime-engine + .runtime-engine { border-inline-start: 0; border-top: 1px solid var(--stroke); }
+  .runtime-manager button { min-height: 40px; }
+  .runtime-actions { flex-wrap: wrap; }
+}
 .shared-settings-path { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .shared-settings textarea { width: 100%; resize: vertical; min-height: 190px; max-height: 50dvh;
   background: var(--composer); color: var(--text); border: 1px solid var(--stroke);

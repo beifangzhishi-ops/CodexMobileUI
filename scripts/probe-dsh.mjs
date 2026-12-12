@@ -5,15 +5,15 @@ import assert from 'node:assert/strict';
 import { DshHost } from '../web/server/dshHost.mjs';
 import { DshAgentConnection } from '../web/server/dshBridge.mjs';
 import { DshCompletionMonitor } from '../web/server/dshCompletionMonitor.mjs';
+import { selectedRuntime } from './managed-runtime.mjs';
 
 const dir = resolve('.tmp', 'dsh-probes');
 await mkdir(dir, { recursive: true });
 const root = await mkdtemp(join(dir, 'run-'));
-const host = new DshHost({ root });
+const start = Date.now();
+const host = new DshHost({ root, prepare: () => selectedRuntime(process.cwd(), 'dsh'),
+  progress: e => console.log('DSH', e.phase, e.version, Date.now() - start, 'ms') });
 host.home = join(root, 'DshHome');
-host.store = resolve('.tmp', 'dsh-probe-runtime');
-// For protocol-only retests use the installed carrier; the snapshot path is tested separately.
-if (process.argv.includes('--protocol-only')) host.prepare = async source => ({ directory: source });
 let connection;
 let monitor;
 try {
@@ -29,7 +29,7 @@ try {
   const permissions = await connection.dispatch('permissions', {});
   assert.ok(permissions.options.some(x => x.value === 'workspace-write'));
   const models = await connection.dispatch('models', {});
-  console.log('Model catalog groups:', models.groups.map(g => g.id));
+  assert.ok(Array.isArray(models.groups));
   const created = await connection.dispatch('create', { projectId:'probe-project' });
   const sessionId = created.sessionId;
   const snap = await connection.dispatch('follow', { sessionId });
@@ -44,11 +44,9 @@ try {
   await assert.rejects(connection.dispatch('childFollow',{sessionId,childId:'unowned-child'}),/DSH_CHILD_UNAVAILABLE/);
   console.log('Unowned child read rejected by native parent catalog');
   const permission = await connection.dispatch('permission', { sessionId, preset:'read-only' });
-  console.log('Permission result:', JSON.stringify(permission));
-  console.log('Native projection keys:', Object.keys(snap.projections.values));
-  console.log('Control baseline:', JSON.stringify(await peer.first('session/control')).slice(0,2000));
+  assert.ok(permission);
+  assert.ok(await peer.first('session/control'));
   const settings = await connection.dispatch('settings',{});
-  console.log('Settings namespace names:', settings.namespaces.map(x=>x.ns).join(','));
   const simple = settings.namespaces.find(n=>n.ns==='ui-theme');
   assert.ok(simple);
   const scalar=Object.entries(simple.value).find(([k,v])=>['string','number','boolean'].includes(typeof v)&&!simple.secrets.some(s=>s.path[0]===k));
@@ -65,10 +63,10 @@ try {
   console.log('Native web profile YAML snapshot and revision write verified');
   console.log('Native Settings mutation and independent global rules verified');
   const command = await connection.dispatch('plan',{sessionId,active:true});
-  console.log('Plan command:', JSON.stringify(command));
+  assert.ok(command);
   await connection.dispatch('plan',{sessionId,active:false});
   const skills = await connection.dispatch('skills', { sessionId });
-  console.log('Skills response:', Array.isArray(skills) ? 'array' : Object.keys(skills ?? {}).join(','));
+  assert.ok(skills);
   const uploaded = await connection.dispatch('upload', { sessionId, name:'probe.txt', data:Buffer.from('probe').toString('base64') });
   assert.ok(uploaded.receiptId);
   const archived = await connection.dispatch('archive', { sessionId, archived:true });
@@ -83,5 +81,5 @@ try {
   await monitor?.stop();
   connection?.close();
   await host.stop();
-  await rm(root, { recursive:true, force:true });
+  await rm(root, { recursive:true, force:true, maxRetries:4, retryDelay:250 });
 }

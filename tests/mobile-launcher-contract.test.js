@@ -11,7 +11,7 @@ const gateway = readFileSync(new URL("../scripts/gateway-only.ps1", import.meta.
 const gatewayTask = readFileSync(new URL("../scripts/install-gateway-task.ps1", import.meta.url), "utf8");
 const gatewayMain = readFileSync(new URL("../gateway/main.ts", import.meta.url), "utf8");
 const env = readFileSync(new URL("../.env.example", import.meta.url), "utf8");
-const runtime = readFileSync(new URL("../scripts/mobile-runtime.js", import.meta.url), "utf8");
+const runtime = readFileSync(new URL("../scripts/managed-runtime.mjs", import.meta.url), "utf8");
 
 test("MobileUI uses a dedicated CODEX_HOME and never modifies persistent user environment", () => {
   assert.match(appServer, /Join-Path \$env:LOCALAPPDATA 'CodexMobileUI\\CodexHome'/);
@@ -21,24 +21,22 @@ test("MobileUI uses a dedicated CODEX_HOME and never modifies persistent user en
   assert.doesNotMatch(appServer, /Join-Path \$HOME '\.codex'|Copy-Item.*auth\.json/i);
 });
 
-test("MobileUI selects only complete Codex Desktop runtime packages and copies them", () => {
-  assert.match(appServer, /OpenAI\\Codex\\bin/);
-  assert.match(appServer, /Get-AppxPackage -Name 'OpenAI\.Codex'/);
-  assert.match(runtime, /export const requiredFiles/);
-  assert.match(runtime, /prepareRuntime\(result\.selected, request\.runtimeRoot\)/);
-  assert.doesNotMatch(appServer, /\.vscode|extensions\\openai|codex legacy/i);
+test("MobileUI uses a private official npm runtime with companion helpers", () => {
+  assert.match(appServer, /Select-ManagedKernel/);
+  assert.match(appServer, /\.runtime\\managed\\codex/);
+  assert.match(appServer, /'ensure' 'codex'/);
+  assert.match(runtime, /@openai\/codex/);
+  assert.match(runtime, /codex-windows-sandbox-setup\.exe/);
+  assert.doesNotMatch(appServer, /Get-AppxPackage|Select-DesktopKernel/);
 });
 
-test("old runtime cleanup runs only after a fresh owned backend passes readiness", () => {
+test("a healthy owned process is not interrupted by installation or ordinary startup", () => {
   const start = appServer.slice(appServer.indexOf("function Start-Backend"), appServer.indexOf("function Stop-Backend"));
   assert.match(start, /already owned and healthy\.'\s+return/);
-  assert.match(start, /if \(\(Get-ListeningPid\) -eq \$process\.Id -and \(Test-BackendReady\) -and \(Get-OwnedBackend\)\) \{\s+Write-Output[^\n]+\s+Clear-OldMobileRuntimes \$kernel\s+return/);
-  assert.equal((appServer.match(/Clear-OldMobileRuntimes \$kernel/g) ?? []).length, 1);
-  assert.match(appServer, /Get-Process -ErrorAction Stop \| Where-Object \{ \$_\.ProcessName -like 'codex\*' \}/);
-  assert.match(appServer, /\$exe = Get-CodexProcessImagePath \$p/);
-  assert.match(appServer, /NtQuerySystemInformation\(SystemProcessIdInformation/);
-  assert.match(appServer, /if \(-not \$exe\) \{\s+throw 'Cannot verify every Codex process executable path'/);
-  assert.match(appServer, /runningExecutables = @\(\$running\)/);
+  assert.match(start, /Get-ListeningPid/);
+  assert.match(start, /Test-BackendReady/);
+  assert.match(start, /if \(-not \$process\.HasExited\) \{ \$process\.Kill\(\)/);
+  assert.doesNotMatch(start, /Stop-Process -Id/);
 });
 
 test("App Server and Gateway use one private fixed port, no shared upstream", () => {

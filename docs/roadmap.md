@@ -1,5 +1,11 @@
 # CodexMobileUI implementation and acceptance
 
+## 2026-12-12 独立内核管理
+
+- [x] 6v 和 noha 独立安装官方 npm 发行包。共享设置分主机显示运行版本、下次启动版本和官方版本。
+- [x] 两台主机的 Codex 0.177.3 在隔离目录通过启动、项目、会话及已加载会话列表验证。
+- [x] 两台主机的 DSH 0.2.2-rc.5 通过认证流、229 项插件目录、搜索、权限、计划、设置、规则、文件上传、归档和完成通知游标验证。
+
 ## 2026-11-27 Windows EXE retirement
 
 - [x] Retire the standalone Windows Electron/EXE release line. Retain the browser desktop layout, Android APK, Windows host services, and official Codex runtime integration. Historical release records are retained.
@@ -206,7 +212,7 @@ embedded version and version code.
 ## Independent Windows backend and private profile
 
 - [x] Native backend endpoint and Gateway target made MobileUI-only: loopback 45891 and 48888.
-- [x] Host-owned launcher separates native App Server, Gateway and login operations. It discovers verified Desktop-distributed kernel files, copies a fingerprinted runtime and refuses unknown listener/process takeovers.
+- [x] Host-owned launcher separates native App Server, Gateway and login operations, validates managed packages and rejects unknown listener owners.
 - [x] 6v Gateway moved to a normal-user Windows scheduled task (`CodexMobileUI Gateway`) after confirming CCM sandbox inheritance. New Gateway token checked as `TokenIsRestricted=0`, normal App Server unchanged, listener 48888 healthy. New-host task registration and on-device behavior require separate validation.
 - [x] Source-only two-task login startup: the validated Gateway task becomes
   trigger-free and on demand, while `CodexMobileUI Startup` starts/verifies the
@@ -221,7 +227,7 @@ embedded version and version code.
 - [x] Private persistent `CODEX_HOME=%LOCALAPPDATA%\CodexMobileUI\CodexHome`. No copying user profile, projects, sessions or credentials; no Desktop lifecycle control.
 - [x] Android conversation caches receive a distinct profile namespace without deleting old local data.
 - [x] Removed defunct compatibility launcher/proxy source and replaced source contracts; documentation updated.
-- [x] 6v private App Server started from a fingerprinted runtime copy; independent data home created; owner and readiness checks passed under restricted CCM.
+- [x] 6v private App Server owner and readiness checks passed under restricted CCM.
 - [x] 6v native initialize, project/list and thread/list confirmed the private profile initially started empty. A separate real model test subsequently created one native thread with a persisted user message and assistant reply.
 - [x] 6v independent Codex device login confirmed by native account/read (account_present=true) and the presence of authentication data exclusively in the private home; no Desktop credential import.
 - [x] 6v temporary isolated OAuth PKCE Gateway authenticated and forwarded thread/list to the private backend without touching the installed Gateway or Funnel.

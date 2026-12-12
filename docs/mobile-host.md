@@ -1,3 +1,11 @@
+# 主机内核管理
+
+每台电脑使用 Node.js 24.9 及以上版本和配套 npm，从官方仓库安装 `@openai/codex` 和 `@deepseek-ai/dsh`。版本文件位于 `.runtime/managed/<engine>/<version>`。每个内核的 `active.json` 单独记录下次启动版本和上一次选择。
+
+在 **电脑与设置 → 内核管理** 点击 **检查全部更新**，再为目标主机和内核选择 **安装更新**。主机按 latest 标签锁定版本，检查包、配套文件和 CLI 版本后原子更新选择。首次启动缺少选择时自动安装。运行中的进程保持原版本，待任务结束后再重启对应服务。
+
+本机维护入口 `scripts/managed-runtime.mjs` 的 `status` 读取选择，`check` 查询官方版本，`stage` 准备独立目录，`select` 切换已校验的版本。回退时使用 `rollback` 并指定当前选择的版本，工具会核对前一版文件再切换。所有操作都在目标主机执行。
+
 ## Mobile Tailnet deployment (2026-11-20)
 
 手机侧推荐采用 FlClash/Mihomo 内置 Tailscale，并通过脚本覆写**合并**原订阅的
@@ -6,14 +14,10 @@ Fake-IP 过滤规则，避免覆写破坏普通代理节点的 DNS 解析。
 
 6v and noha each run the compiled private Gateway on loopback and
 their Tailscale IPv4 interface at port 48889. Their native App Servers
-remain isolated on loopback 45891. Configure the Android client once
-with `http://100.76.74.124:48889`; the server's `/hosts` roster
-lists both machines and relays mobile WebSocket traffic to the selected
-host. The old 48888 Gateway listeners and public 8443 Funnel entries
-were decommissioned. Gateway OAuth is no longer required for phone
-connections; independent native Codex authentication is unchanged.
-The Gateway deployment passed read-only RPC tests on both hosts;
-Android APK/device acceptance remains outstanding.
+remain isolated on loopback 45891. Android and browsers connect to the
+private 6v HTTPS Coordinator on 4190, which lists registered hosts and
+routes WebSocket traffic to the selected backend. Each host maintains
+its own native sign-in and private runtime directories.
 
 ## Private assistant file delivery (source)
 
@@ -69,8 +73,8 @@ move, overwrite or delete its contents.
 
 ## Runtime layout
 
-- Codex kernel source: newest complete Windows Codex Desktop installation or its Desktop-managed runtime cache. It supplies executables only; the Desktop app is not launched or required.
-- Verified immutable runtime copy: `<checkout>\.runtime\mobile\<sha256-fingerprint>\`.
+- Codex retains the npm Windows vendor layout, including its command runner, sandbox setup, code-mode host and search binary.
+- DSH runs the npm Web profile on an ephemeral loopback port with a private launch token, DshHome and agents directory.
 - Private persistent `CODEX_HOME`: `%LOCALAPPDATA%\CodexMobileUI\CodexHome`. The default Windows `%USERPROFILE%\.codex` is not read or altered. No session, project, login, configuration or writer-lock import is performed.
 - MobileUI App Server: `ws://127.0.0.1:45891` (native WebSocket + local `/readyz`). It has a private PID and startup mutex.
 - Private Tailnet Gateway: explicitly bound to `127.0.0.1:48889` and the
@@ -84,9 +88,9 @@ These paths and identities are intentionally independent of the developer's ever
 
 ## Entry points
 
-- `Start-CodexMobile.cmd`: verify the source kernel, stage a fingerprinted private executable copy, start owned native App Server, then the authenticated Gateway.
+- `Start-CodexMobile.cmd` resolves the selected package, starts the owned native App Server and then starts the private Gateway.
 - `Stop-CodexMobile.cmd`: stop this checkout's owned Gateway and its owned App Server, in that order; it does not affect other Windows clients.
-- `Login-CodexMobile.cmd`: interactive Codex device authentication into the **private** data home. Model access may fail until this step is completed. Android OAuth for Gateway access is independent and must also be completed.
+- `Login-CodexMobile.cmd` and `Login-DshMobile.cmd` open the respective native sign-in flows for the private homes.
 - `scripts/mobile-launcher.ps1 -Action status`: status of both dedicated services.
 - `scripts/mobile-app-server.ps1 -Action status`: backend identity, readiness and data-home location.
 - `scripts/gateway-only.ps1 -Action status`: Gateway ownership and HTTP health.
@@ -138,9 +142,9 @@ App Server restart; the Gateway must never restart Desktop automatically.
 
 ## Process ownership and failure rules
 
-Startup and stop validate the PID-file owner, executable path beneath `.runtime\mobile`, native `app-server` command-line target and listener PID. If an unknown process occupies 45891, startup **fails** rather than adopting it. An owned but unhealthy backend also fails rather than being force-replaced. All services bind only to loopback.
+Startup and stop verify the PID file, process birth time, private executable layout and unique loopback listener. The launcher also checks the native app-server command line when WMI is available. An unknown listener or unhealthy backend blocks startup.
 
-The backend inherits `CODEX_HOME` and detected proxy settings as *process environment*, without changing global Windows settings. Runtime copies are immutable and per-fingerprint. After a fresh owned backend passes the listener and readiness checks, the launcher removes unused MobileUI-owned fingerprinted copies under its existing mutex. It preserves the current copy and any copy with a running Codex executable or companion process. For a SYSTEM-owned sandbox service whose process path is inaccessible through Get-Process, the launcher queries the actual kernel image path by PID and resolves its DOS drive path. An incomplete process-path snapshot skips cleanup; unknown directories, linked contents and failed removals are left for inspection or a later fresh start. The Desktop installation/cache and separate Codex data homes are outside the cleanup scope.
+The child inherits the private home and proxy settings. The launcher prepends the selected release’s codex-path directory to its process-local PATH. A failed download or probe preserves the selection and prior installations.
 
 Under CCM's restricted Windows token, CIM/WMI process-command-line and TCP ownership queries may return access denied. Startup, status and shutdown must then require the exact stored PID, a verified private executable layout, a single loopback listener owned by that PID, and a PID-file timestamp no more than 60 seconds after process creation. If any element is missing or inconsistent, report the instance as unowned; never adopt or stop it. Gateway uses the analogous PID, executable and loopback-listener checks.
 
@@ -148,4 +152,4 @@ A system policy that blocks process inspection, startup, or writing the private 
 
 ## Validation status
 
-On 6v, owned private App Server startup, data-home separation, native login and real model inference have passed. A private thread contains one completed model turn with both user and assistant messages; read-only native thread/read and public HTTPS 8443 Funnel OAuth/WSS thread/list and thread/read recovered that completed turn. Gateway retains loopback port 48888, forwarding only to native App Server 45891. On 2026-11-12, the ARM64 0.1.5 Release APK passed identity, embedded-JS, ABI, v2 signature and SHA-256 checks; Quark accepted it with FINISH/100% and matching size. On 2026-11-13, noha migrated the active Host to its single repository-root path, preserving its machine-private configuration and OAuth state, and verified healthy local App Server/Gateway with `TokenIsRestricted=0`. Physical Android acceptance, new chat/turn and concurrent Desktop behavior remain distinct tests; the noha **post-migration public Funnel/authenticated WSS** check has not been repeated.
+Both hosts passed isolated npm runtime probes for Codex session and project discovery and for the DSH authenticated stream, plugin catalog, settings, file upload, session operations and completion monitor.
