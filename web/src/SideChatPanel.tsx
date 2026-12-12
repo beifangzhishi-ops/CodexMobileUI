@@ -42,7 +42,7 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
   // The native attached-thread read contains its own turns only; inherited
   // context is server-owned and must not be duplicated or heuristically hidden.
   const messages = side?.messages ?? [];
-  const turnActivity = useMemo(() => collectTurnActivity(messages, side?.running ? side.activeTurnId : null), [messages, side?.running, side?.activeTurnId]);
+  const turnActivity = useMemo(() => collectTurnActivity(messages, side?.running ? side.activeTurnId : null, side?.runningSinceMs), [messages, side?.running, side?.activeTurnId, side?.runningSinceMs]);
   const turnExpansion = useTurnActivityExpansion(keyFor(selected));
   const subAgentGroups = useMemo(() => groupSubAgentActivity(messages), [messages]);
   const subAgentRows = useMemo(() => new Map(subAgentGroups.map((group) => [group.childId, group])), [subAgentGroups]);
@@ -137,8 +137,7 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
         const activity = turnActivity.get(message.turnId ?? '');
         const expanded = activity ? turnExpansion.expanded(activity) : true;
         const header = activity && (activity.processIndices[0] ?? (activity.terminal ? activity.finalIndices[0] : undefined)) === index ? <TurnActivityHeader turn={activity}
-          expanded={expanded} onToggle={() => turnExpansion.setExpanded(activity, !expanded)}
-          runningSinceMs={side?.activeTurnId === activity.id ? side?.runningSinceMs : undefined}/> : null;
+          expanded={expanded} onToggle={() => turnExpansion.setExpanded(activity, !expanded)}/> : null;
         if (activity?.processSet.has(index) && !expanded) return <Fragment key={message.id}>{header}</Fragment>;
         const renderMessage = () => {
         if (message.activityType === 'subAgentActivity' && message.agentThreadId) {

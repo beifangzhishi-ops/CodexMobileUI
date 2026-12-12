@@ -88,6 +88,7 @@ button:hover { transition: background-color 100ms; }
 .conversation-row-actions { position: absolute; right: 2px; display: flex; }
 .conversation-row-wrap .conversation-row { padding-left: 42px; padding-right: 58px; }
 .conversation-row-wrap .conversation-row.nested { padding-left: 40px; }
+.conversation-row-wrap.is-archived .conversation-row { padding-right: 31px; }
 .conversation-completion {
   position: absolute;
   z-index: 2;

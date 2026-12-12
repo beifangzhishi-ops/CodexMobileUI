@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectTurnActivity, turnActivityKey } from '../src/turnActivity.ts';
-import { applyNotice, parseSnapshot } from '../src/nativeProtocol.ts';
+import { collectTurnActivity, resolveRunningSince, turnActivityKey } from '../src/turnActivity.ts';
+import { applyNotice, parseSnapshot, unixMs } from '../src/nativeProtocol.ts';
 
 test('completed turns retain final answer, hide commentary and tools, and use native elapsed time', () => {
   const items = [
@@ -42,4 +42,34 @@ test('phase-less final reply stays visible, explicit commentary is folded, and f
   assert.equal(turn.processSet.has(2), false);
   assert.equal(turn.completedAt, undefined);
   assert.equal(collectTurnActivity(messages).get('next').terminal, false);
+});
+
+// Regression: the active label must not prefer a conflicting message timestamp.
+test('live turn shares the running clock without changing historical turns', () => {
+  const start = 1797085525000;
+  const messages = [
+    {id:'old', role:'assistant', kind:'tool', content:'old', turnId:'old', turnStatus:'completed',
+      turnStartedAtMs:start-1600000, turnCompletedAtMs:start-1500000},
+    {id:'live', role:'assistant', kind:'tool', content:'live', turnId:'live', turnStartedAtMs:start-1500000},
+  ];
+  const turns = collectTurnActivity(messages, 'live', start);
+  assert.equal(turns.get('live').startedAt, start);
+  assert.equal(turns.get('old').completedAt - turns.get('old').startedAt, 100000);
+  assert.equal(collectTurnActivity(messages, 'live', null).get('live').startedAt, start-1500000);
+  const ended = applyNotice(messages, {method:'turn/completed', params:{turn:{id:'live',
+    status:'interrupted', startedAt:start/1000, completedAt:(start+128000)/1000}}});
+  assert.equal(collectTurnActivity(ended).get('live').completedAt - collectTurnActivity(ended).get('live').startedAt, 128000);
+});
+
+test('native start replaces local fallback, reconnect retains same-turn fallback only, and end clears it', () => {
+  const start = 1797085525000;
+  const prior = {activeTurnId:'live',runningSinceMs:start+3000};
+  assert.equal(unixMs(start/1000), start);
+  assert.equal(unixMs(start), start);
+  assert.equal(resolveRunningSince('live', start, prior, start+128000), start);
+  assert.equal(resolveRunningSince('live', null, prior, null), start+3000);
+  assert.equal(resolveRunningSince('live', null, prior, start+128000), start+3000);
+  assert.equal(resolveRunningSince('new', null, prior, start+128000), start+128000);
+  assert.equal(resolveRunningSince('new', null, prior, null), null);
+  assert.equal(resolveRunningSince(null, start, prior, start+128000), null);
 });
