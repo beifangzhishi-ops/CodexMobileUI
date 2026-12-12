@@ -11,7 +11,8 @@ import { validDshRequest } from '../server/dshBridge.mjs';
 const sessionId='session-12345678-1234-1234-1234-123456789abc';
 const event=(type,data,seq=1)=>({type,data,seq});
 const row=(type,data,seq=1)=>({type:'event',event:event(type,data,seq)});
-const task=cwd=>({action:'run',cwd,prompt:'offline fixture',threadId:null,model:JSON.stringify(['provider','model']),effort:'high',permissionMode:'read-only',timeZone:'UTC'});
+const workspaceId='12345678-1234-1234-1234-123456789abc';
+const task=cwd=>({action:'run',projectId:'dsh-'+workspaceId,taskId:'23456789-1234-1234-1234-123456789abc',workspaceMode:'project',prompt:'offline fixture',threadId:null,model:JSON.stringify(['provider','model']),effort:'high',permissionMode:'read-only',timeZone:'UTC'});
 function fakePeer(cwd){
  const calls=[];let subscriber,closed=false;
  const catalog={default:{provider:'provider',model:'model'},groups:[{id:'provider',models:[{id:'model',reasoning:{efforts:[{id:'high'}]}}]}]};
@@ -32,7 +33,7 @@ function fakePeer(cwd){
     return {accepted:true};
   }
   throw Error(method);
- },first:async()=>({type:'baseline',value:{archivedSessionIds:[]}}),
+ },first:async()=>({type:'baseline',value:{archivedSessionIds:[],items:[{workspaceId,path:cwd,title:'Repo',sessionIds:[sessionId]}]}}),
  stream:(endpoint,args,callback)=>{subscriber=callback;queueMicrotask(()=>callback({type:'snapshot',header:{id:sessionId,cwd},cursor:1,records:[],projections:{values:{permissions:{currentValue:'read-only'},inbox:{}}}}));return()=>{};},close:()=>{closed=true;}};
  return {peer,calls,get closed(){return closed;}};
 }
@@ -48,7 +49,7 @@ test('DSH scheduled execution validates model and scope, subscribes before promp
   assert.equal(f.calls.at(-1)[0],'session/prompt');
   assert.equal(f.calls.at(-1)[1].request.content[0].text,'offline fixture');
   assert.equal(f.closed,true);
-  await assert.rejects(checkDshScheduledSelection(f.peer,{...task(cwd),effort:'other'}),/EFFORT_NOT_SUPPORTED/);
+  await assert.rejects(checkDshScheduledSelection(f.peer,{...task(cwd),cwd,effort:'other'}),/EFFORT_NOT_SUPPORTED/);
   await assert.rejects(checkDshScheduledSelection(f.peer,{...task(cwd),threadId:sessionId,cwd:join(cwd,'other')}),/THREAD_PROJECT_MISMATCH/);
  }finally{await rm(cwd,{recursive:true,force:true});}
 });

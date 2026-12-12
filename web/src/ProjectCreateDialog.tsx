@@ -54,7 +54,7 @@ type Props = {
   initialHost: HostId;
   initialAgent?: ProjectAgent;
   request: (host: HostId, method: string, params: Record<string, unknown>) => Promise<unknown>;
-  refresh: (host: HostId) => Promise<void>;
+  refresh: (host: HostId, agent?: ProjectAgent) => Promise<void>;
   onClose: () => void;
   onCreated?: (host:HostId,projectId:string,agent:ProjectAgent) => void;
 };
@@ -82,7 +82,8 @@ export function ProjectCreateDialog({ hosts, initialHost, initialAgent, request,
     setListing(null);
     setError('');
     setLoading(true);
-    void request(hostId, 'web/projectDirectories', locator ? { locator } : {})
+    if(!agent){setLoading(false);return;}
+    void request(hostId, 'web/projectDirectories', {agent,...(locator ? { locator } : {})})
       .then((value) => {
         if (current !== epoch.current) return;
         const next = parseListing(value);
@@ -94,7 +95,7 @@ export function ProjectCreateDialog({ hosts, initialHost, initialAgent, request,
   useEffect(() => {
     load(host, null);
     return () => { epoch.current++; };
-  }, [host]);
+  }, [host,agent]);
 
   const restoreAutomaticIfEmpty = () => {
     setNameOverride((current) => current === '' ? null : current);
@@ -123,8 +124,9 @@ export function ProjectCreateDialog({ hosts, initialHost, initialAgent, request,
       onClose();
       // The native project mutation was acknowledged; a subsequent list read
       // failure must not turn this into a second create attempt.
-      void refresh(host).catch(() => undefined);
+      void refresh(host,agent).catch(() => undefined);
     } catch {
+      void refresh(host,agent).catch(() => undefined);
       setError('创建结果未确认。请刷新项目列表核对后再重试；重试使用相同请求编号。');
     } finally {
       setCreating(false);

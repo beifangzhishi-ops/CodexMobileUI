@@ -23,7 +23,6 @@ type Props = {
   dshStatus: Record<HostId,string>;
   codexStatus: Record<HostId,string>;
   dshRequest: (host:HostId,method:string,params?:Record<string,unknown>,timeout?:number)=>Promise<unknown>;
-  enableDsh:()=>void;
   browserNotifications: { available: boolean; enabled: boolean; error: string; toggle: (enabled: boolean) => Promise<void> };
   pathHosts: PathHosts;
   onSavePathHosts: (hosts: PathHosts) => Promise<void>;
@@ -53,7 +52,7 @@ function snapshot(value: unknown): Snapshot {
   return data as Snapshot;
 }
 export function SettingsView({ hosts, initialHost, initialProjectId, projects, theme, onTheme,
-  followUpMode, onFollowUpMode, request, onClose, onGlobalRules, initialBackend, dshStatus, codexStatus, dshRequest, enableDsh,
+  followUpMode, onFollowUpMode, request, onClose, onGlobalRules, initialBackend, dshStatus, codexStatus, dshRequest,
   pathHosts, onSavePathHosts, viewerHost, nativeViewer, onViewerHost, browserNotifications }: Props) {
   const [network, setNetwork] = useState<PathHosts>(() => structuredClone(pathHosts));
   const nativeNotifications = (window as Window & {
@@ -99,7 +98,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
   const selection = useMemo(() => kind === 'projectRules'
     ? { kind, projectId, rootIndex: 0 } : { kind }, [kind, projectId]);
   const fileAllowed = kind !== 'projectRules' || !!projectId &&
-    projects.some((project) => project.hostId === host && project.id === projectId);
+    projects.some((project) => project.hostId === host && project.id === projectId && project.agent === backend);
   const askDiscard = () => !pluginBusy && ((!dirty && !networkDirty && !dshDirty) ||
     window.confirm('\u6709\u672a\u4fdd\u5b58\u7684\u8bbe\u7f6e\uff0c\u786e\u5b9a\u653e\u5f03\uff1f'));
   useEffect(() => {
@@ -148,7 +147,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
     }).catch(() => { if (active) setError('无法读取电脑文件'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [request, dshRequest, host, kind, projectId, fileAllowed, dshRules, dshNative, dshOnline, pluginMode]);
+  }, [request, dshRequest, host, backend, kind, projectId, fileAllowed, dshRules, dshNative, dshOnline, pluginMode]);
 
   const save = async () => {
     if (!source || !dirty || loading || busy) return;
@@ -238,7 +237,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
         onChange={(event) => changeTarget(event.target.value as HostId, kind, '')}>
         {hosts.map((id) => <option key={id} value={id}>{id}</option>)}
       </select></label>
-      <label>Agent<select value={backend} disabled={busy||loading||pluginBusy} onChange={e=>{if(!askDiscard())return;const value=e.target.value as 'codex'|'dsh';if(value==='dsh')enableDsh();setBackend(value);if(value==='codex'&&kind==='profilePatch')setKind('config');setDshDirty(false);setSource(null);setDraft('');setError('');}}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
+      <label>Agent<select value={backend} disabled={busy||loading||pluginBusy} onChange={e=>{if(!askDiscard())return;const value=e.target.value as 'codex'|'dsh';setBackend(value);setProjectId('');if(value==='codex'&&kind==='profilePatch')setKind('config');setDshDirty(false);setSource(null);setDraft('');setError('');}}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
       <label>文件<select value={kind} disabled={loading || busy || pluginBusy}
         onChange={(event) => changeTarget(host, event.target.value as Kind, projectId)}>
         {!onGlobalRules&&<option value="globalRules">全局 AGENTS.md</option>}
@@ -250,7 +249,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
       {kind === 'projectRules' && <label>项目<select value={projectId} disabled={loading || busy || pluginBusy}
         onChange={(event) => changeTarget(host, kind, event.target.value)}>
         <option value="">选择项目</option>
-        {projects.filter((project) => project.hostId === host).map((project) =>
+        {projects.filter((project) => project.hostId === host && project.agent === backend).map((project) =>
           <option key={project.id} value={project.id}>{project.name}</option>)}
       </select></label>}
       {pluginMode?<PluginManager key={backend+':'+host} backend={backend} host={host} online={backend==='dsh'?dshOnline:codexStatus[host]==='online'} request={request} dshRequest={dshRequest} onBusy={setPluginBusy}/>:dshNative?<DshSettingsEditor key={host} host={host} online={dshOnline} request={dshRequest} onDirty={setDshDirty}/>:<>

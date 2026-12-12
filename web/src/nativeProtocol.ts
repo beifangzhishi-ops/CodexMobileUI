@@ -9,11 +9,7 @@ export const unixMs = (timestamp: unknown) => typeof timestamp === 'number' && N
 const toolTypes = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabToolCall', 'collabAgentToolCall', 'subAgentActivity', 'webSearch', 'imageView', 'functionCallOutput', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode']);
 
 export type ProjectAgent = 'codex' | 'dsh';
-export const PROJECT_AGENT_KEY = 'mobileui.agent';
-export function projectAgents(project: {agent?: ProjectAgent}): ProjectAgent[] {
-  return project.agent ? [project.agent] : ['codex', 'dsh'];
-}
-export type NativeProject = { agent?: ProjectAgent; id: string; hostId: HostId; name: string; roots: string[]; position: number | null };
+export type NativeProject = { agent: ProjectAgent; id: string; hostId: HostId; name: string; roots: string[]; position: number | null };
 export type NativeModel = { id: string; model?: string; name: string; isDefault: boolean; efforts: string[]; defaultEffort: string | null };
 export type NativePermission = { id: string; allowed: boolean; description: string };
 export type NativeGoal = { objective: string; status: string; tokenBudget: number | null; tokensUsed: number; timeUsedSeconds: number };
@@ -74,9 +70,8 @@ export function parseProjects(data: unknown, hostId: HostId): NativeProject[] {
   return rows.flatMap((raw): NativeProject[] => {
     const item = obj(raw);
     if (!text(item.id) || !text(item.name)) return [];
-    const agent = obj(item.metadata)[PROJECT_AGENT_KEY];
     return [{ id: text(item.id), hostId, name: text(item.name),
-      ...(agent === 'codex' || agent === 'dsh' ? {agent} : {}),
+      agent: 'codex',
       roots: Array.isArray(item.roots) ? item.roots.flatMap((root) => {
         const path = typeof root === 'string' ? root : obj(root).path;
         return typeof path === 'string' ? [path] : [];

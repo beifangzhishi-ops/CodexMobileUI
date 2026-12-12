@@ -29,7 +29,7 @@
 
 - DSH uses its own MobileUI-owned DshHome and agents directory and the official npm Web profile; never copy account credentials or mutate unrelated homes. Bind native Web Host to loopback and keep its token private.
 - In conversation lists and search results, keep titles unprefixed and display the Harness type (Codex or DSH) alongside the host metadata. Always display both device name and Harness type in conversation rows, including within projects.
-- Preserve backend and host identity throughout chat, file publication, notifications, settings and tasks. DSH projects use the verified first directory; tasks reuse the existing Gateway task store and explicit backend dispatch. DSH has no Codex quota or permanent-delete controls.
+- Preserve backend and host identity throughout chat, file publication, notifications, settings and tasks. DSH projects use native Workspace IDs and authoritative sessionIds; tasks reuse the Gateway task store and dispatch to their owning backend. DSH has no Codex quota or permanent-delete controls.
 - Project DSH user transcript bubbles only from native user/message events whose source.kind is user; retain context events in the journal for native cursors and turn boundaries. Never filter user-authored text by content.
 - Use native DSH input parts and Skill syntax. Only durable native assistant text can authorize explicit file links. YAML editing is limited to the dedicated profile patch with revision checks. No MobileUI login or credential editor.
 - Validate actual native turns and physical browser/Android behavior before release; protocol-only probes are not inference acceptance.
@@ -70,9 +70,9 @@
   route, without a native App Server connection requirement. Pure reminders
   must not invoke native project/model validation or model quota admission.
   The Gateway remains the sole scheduler and notification authority.
-- Native projects come from `project/list`. Real project assignment uses `projectId`; moving a thread uses `thread/metadata/update` without changing cwd or relocating files.
+- Codex native projects come from `project/list`; DSH native projects come from `workspace/follow`. Real Codex project assignment uses `projectId`; moving a thread uses `thread/metadata/update` without changing cwd or relocating files.
 - Project creation with a directory is permitted only through authenticated Gateway `workspace/projectDirectories` and `workspace/projectCreate`, which resolve server-issued directory locators under host-approved roots. Never allow direct mobile `project/create` to supply a filesystem path. Do not auto-retry an ambiguous create; return the exact acknowledged result separately from Android cache refresh.
-- `workspace/hostFileRead` and `workspace/hostFileWrite` may access only the independently owned `%LOCALAPPDATA%\CodexMobileUI\CodexHome\AGENTS.md` / `AGENTS.override.md` / `config.toml`, or a native `project/read`-confirmed root's active AGENTS file. Never accept a client-supplied file path; reject symlinks, malformed or oversized UTF-8, and stale file revisions. Never log file contents or claim that saving config.toml immediately hot-reloads all settings.
+- `workspace/hostFileRead` and `workspace/hostFileWrite` may access only the independently owned `%LOCALAPPDATA%\CodexMobileUI\CodexHome\AGENTS.md` / `AGENTS.override.md` / `config.toml`, or a native `project/read`-confirmed Codex root's active AGENTS file. Never accept a client-supplied file path; reject symlinks, malformed or oversized UTF-8, and stale file revisions. Never log file contents or claim that saving config.toml immediately hot-reloads all settings.
 - New chats stay local until first actual send. Create a native thread then send a turn in order; preserve real IDs and drafts on failures. Never auto-retry ambiguous creates or auto-send drafts after reconnect.
 - Projectless sessions get their own workspace on first send, prepared by the authenticated Gateway using native `fs/createDirectory` and `fs/getMetadata`. Reject arbitrary client filesystem paths.
 - Automatic titles use a bounded ephemeral independent thread and `thread/name/set`; never override an existing user- or server-provided name.
@@ -116,5 +116,5 @@
 
 ## Projects and native rules
 
-- List native projects directly across all hosts. Show device and Harness metadata in each project row; keep device filtering and native project identity. Do not introduce a second project grouping entity.
+- List native projects directly across all hosts and Harnesses. Codex and DSH own independent project registries, including when their directories match. Never derive DSH workspace membership from cwd or query Codex to manage a DSH project. Show device and Harness metadata in each project row; keep device filtering and native project identity. Do not introduce a second project grouping entity.
 - Global AGENTS rules synchronize within each Harness. Project AGENTS files are edited through their native project and remain on their owning host. Never inject rules into turns.

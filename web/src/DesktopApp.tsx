@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { validHostId } from './types';
 import type { Conversation, HostId } from './types';
-import { obj, projectAgents, type NativeProject } from './nativeProtocol';
+import { obj, type NativeProject } from './nativeProtocol';
 import { fetchSidebarPins, setSidebarPin, parseSidebarPins, type SidebarPin,
   type SidebarPinsSnapshot } from './sidebarPins';
 import { fetchThreadCompletions, parseThreadCompletions, setThreadCompletion,
@@ -193,7 +193,6 @@ export default function DesktopApp() {
     catch { return defaultSidebarPreferences(); }
   });
   const { conversations, projects, hosts } = live;
-  const [agentTarget,setAgentTarget]=useState<NativeProject|null>(null);
   const [globalRulesOpen,setGlobalRulesOpen]=useState(false);
   const [globalRulesBackend,setGlobalRulesBackend]=useState<AgentBackend>('codex');
   const globalRules=useGlobalRules(globalRulesOpen);
@@ -718,7 +717,6 @@ export default function DesktopApp() {
     chooseConversation(target.hostId, target.id);
   }, [sidebarSignature]);
   useEffect(() => {
-    if(isDshSession(pendingDeepLink.current?.id))live.enableDsh();
   }, []);
   useEffect(() => {
     const native = (window as Window & { ReactNativeWebView?: { postMessage: (message: string) => void } }).ReactNativeWebView;
@@ -735,7 +733,6 @@ export default function DesktopApp() {
         !/^[a-zA-Z0-9_-]{8,256}$/.test(target.threadId ?? '')) return;
       const hostId = target.hostId as HostId;
       const threadId = target.threadId!;
-      if(isDshSession(threadId))live.enableDsh();
       pendingDeepLink.current = { hostId, id: threadId };
       const known = conversations.some((c) => c.hostId === hostId && c.id === threadId);
       if (known) {
@@ -903,7 +900,7 @@ export default function DesktopApp() {
       }
       if (e.key === 'Escape') {
         setSearchOpen(false); setPopup(null); setGoalEditor(false); setImageViewer(null);
-        setProjectCreateOpen(false); setAgentTarget(null); setGlobalRulesOpen(false); setContextMenu(null); setRenameTarget(null); setChatFind(null);
+        setProjectCreateOpen(false); setGlobalRulesOpen(false); setContextMenu(null); setRenameTarget(null); setChatFind(null);
         setPublicationTarget(null);
         setSidePanelFor(null);
       }
@@ -914,7 +911,7 @@ export default function DesktopApp() {
       else if (publicationTarget) { setPublicationTarget(null); event.preventDefault(); }
       else if (renameTarget) { setRenameTarget(null); event.preventDefault(); }
       else if (projectCreateOpen) { setProjectCreateOpen(false); event.preventDefault(); }
-      else if(agentTarget||globalRulesOpen){setAgentTarget(null);setGlobalRulesOpen(false);event.preventDefault();}
+      else if(globalRulesOpen){setGlobalRulesOpen(false);event.preventDefault();}
       else if (settingsOpen) {
         setSettingsOpen(false); setSettingsProject(null); event.preventDefault();
       }
@@ -950,7 +947,7 @@ export default function DesktopApp() {
       window.removeEventListener('codexdesktop:toggle-sidebar', nativeToggleSidebar);
       window.removeEventListener('codexdesktop:search', nativeSearch);
     };
-  }, [imageViewer, publicationTarget, renameTarget, projectCreateOpen, settingsOpen, quotaDetail, agentTarget,globalRulesOpen,
+  }, [imageViewer, publicationTarget, renameTarget, projectCreateOpen, settingsOpen, quotaDetail, globalRulesOpen,
     searchOpen, contextMenu, inlineRename, chatFind, goalEditor, renaming,
     popup, sidebarOpen, view, sidePanelFor, activeId]);
   useEffect(() => {
@@ -1046,7 +1043,6 @@ export default function DesktopApp() {
     const id = localMessageId();
     navigationKey.current = 'new-chat:' + id;
     setNewChatId(id);
-    if(backend==='dsh')live.enableDsh();
     setNewBackend(backend);
     setNewHost(host); setNewProject(project); setActiveId(null); setView('chat'); setSidePanelFor(null);
     clearImages(); setPopup(null); setGoal(''); setPlan(false); closeOnMobile();
@@ -1168,7 +1164,7 @@ export default function DesktopApp() {
       if (target.kind === 'thread') await live.renameThread(target.hostId, target.id, name);
       else {
         await live.request(target.hostId, 'project/update', { projectId: target.id, name });
-        await live.refresh(target.hostId);
+        await live.refresh(target.hostId,projects.find(p=>p.hostId===target.hostId&&p.id===target.id)?.agent);
       }
       setRenameTarget(null);
     } catch { setNotice('服务器未确认重命名，请刷新后核对'); }
@@ -1199,7 +1195,7 @@ export default function DesktopApp() {
     setContextBusy(true);
     try {
       await live.request(project.hostId, 'project/delete', { projectId: project.id });
-      await live.refresh(project.hostId);
+      await live.refresh(project.hostId,project.agent);
     } catch { setNotice('服务器未确认删除项目，请刷新后核对'); }
     finally { setContextBusy(false); }
   }
@@ -1617,16 +1613,14 @@ export default function DesktopApp() {
     </div>;
   }
   function launchProject(project: NativeProject) {
-    const available = projectAgents(project);
-    if (available.length===1){createNewChat(project.hostId,project.id,available[0]);return;}
-    if(available.length>1)setAgentTarget(project);
+    createNewChat(project.hostId,project.id,project.agent);
   }
   function projectRow(project: NativeProject) {
     const key = conversationKey(project.hostId, project.id);
     const children = sidebarConversations.filter(item => item.project === project.id &&
       item.hostId === project.hostId && !item.archived &&
       !pinnedIds.includes(conversationKey(item.hostId,item.id)));
-    return renderProjectRow({ key, name: project.name, metadata: project.hostId+' · '+projectAgents(project).map(b=>b==='dsh'?'DSH':'Codex').join('/'),
+    return renderProjectRow({ key, name: project.name, metadata: project.hostId+' · '+(project.agent==='dsh'?'DSH':'Codex'),
       pin: { type: 'project', hostId: project.hostId, id: project.id }, pinned: pinnedProjectIds.includes(key),
       children, onNew: () => launchProject(project) });
   }
@@ -1924,7 +1918,6 @@ export default function DesktopApp() {
           models={live.models}
           dshModels={live.dsh.models}
           dshStatus={live.dsh.status}
-          enableDsh={live.enableDsh}
           onOpenThread={(targetHost, threadId) => {
             void live.refresh(targetHost).then(() => live.select(targetHost, threadId))
               .then(() => {
@@ -2293,10 +2286,10 @@ export default function DesktopApp() {
               </div>}
               {popup === 'project' && <div className="popover composer-popover target-popover"><span className="popover-heading">新聊天目标电脑 / 项目</span>
                 {hosts.map((host) => <button key={host.id} onClick={() => { createNewChat(host.id); }}><Monitor size={17}/>{host.displayName}{!active && newHost === host.id && <Check className="check-icon" size={16}/>}</button>)}
-                <div className="popover-divider"/>{projects.flatMap(p=>projectAgents(p).map(backend=>
-                  <button key={p.hostId+':'+p.id+':'+backend} aria-pressed={!active && newHost===p.hostId && newProject === p.id && newBackend===backend} onClick={() => createNewChat(p.hostId, p.id,backend)}>
-                    <Folder size={16}/>{p.name} · {p.hostId} · {backend==='dsh'?'DSH':'Codex'}{!active && newHost===p.hostId && newProject === p.id && newBackend===backend && <Check className="check-icon" size={16}/>}
-                  </button>))}
+                <div className="popover-divider"/>{projects.map(p=>
+                  <button key={p.hostId+':'+p.id} aria-pressed={!active && newHost===p.hostId && newProject === p.id && newBackend===p.agent} onClick={() => createNewChat(p.hostId, p.id,p.agent)}>
+                    <Folder size={16}/>{p.name} · {p.hostId} · {p.agent==='dsh'?'DSH':'Codex'}{!active && newHost===p.hostId && newProject === p.id && newBackend===p.agent && <Check className="check-icon" size={16}/>}
+                  </button>)}
                 <p className="popover-footnote">已有会话不可直接更换所属电脑。</p>
               </div>}
             </div>
@@ -2307,10 +2300,7 @@ export default function DesktopApp() {
       drafts={sideDrafts} setDraft={setSideDraft} initialSelection={sideInitialSelection}
       onClose={() => setSidePanelFor(null)}/>}
 
-    {agentTarget&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true">
-      <header><strong>{agentTarget.name} · Agent</strong><button onClick={()=>setAgentTarget(null)}><X size={20}/></button></header>
-      {projectAgents(agentTarget).map(backend=><button className="project-agent-target" key={backend} onClick={()=>{createNewChat(agentTarget.hostId,agentTarget.id,backend);setAgentTarget(null);}}>{agentTarget.hostId} · {backend==='dsh'?'DSH':'Codex'}</button>)}
-    </section></div>}
+
     {globalRulesOpen&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true"><header><strong>全局规则</strong><button onClick={()=>setGlobalRulesOpen(false)}><X size={20}/></button></header>
       <label>Agent<select value={globalRulesBackend} onChange={e=>setGlobalRulesBackend(e.target.value as AgentBackend)}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
       <RuleEditor key={globalRulesBackend} ruleKey={'global:'+globalRulesBackend} snapshot={globalRules.data} mutate={globalRules.mutate}/>
@@ -2321,7 +2311,6 @@ export default function DesktopApp() {
       dshStatus={live.dsh.status}
       codexStatus={live.status}
       dshRequest={live.dsh.request}
-      enableDsh={live.enableDsh}
       browserNotifications={browserNotifications}
       pathHosts={pathHosts}
       onSavePathHosts={async (next) => {
@@ -2404,7 +2393,7 @@ export default function DesktopApp() {
           {contextOption('不属于任何项目', FolderOpen, () => {
             void modifyThread(contextThread, 'move', '');
           }, !contextThread.project)}
-          {projects.filter((project) => project.hostId === contextThread.hostId).map((project) =>
+          {projects.filter((project) => project.hostId === contextThread.hostId && project.agent === 'codex').map((project) =>
             <button role="menuitem" key={project.id} disabled={contextBusy || contextThread.project === project.id}
               onClick={() => { setContextMenu(null); void modifyThread(contextThread, 'move', project.id); }}>
               <Folder size={16}/><span>{project.name}</span>

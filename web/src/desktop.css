@@ -1021,7 +1021,6 @@ summary.approval-card-head:focus-visible { outline-offset: -3px; }
 .global-rule-header small { color:var(--muted); }
 .global-rule details { overflow-wrap:anywhere; font-size:12px; }
 .global-rule pre { white-space:pre-wrap; max-height:220px; overflow:auto; }
-.project-agent-target { display:flex; align-items:center; justify-content:space-between; padding:12px; text-align:left; border:1px solid var(--stroke); border-radius:8px; }
 .shared-settings label > input { min-width:0; width:min(260px,65%); padding:8px; border:1px solid var(--stroke); border-radius:8px; color:var(--text); background:var(--menu); }
 
 .project-metadata { color: var(--muted); font-size: 11px; flex: none; white-space: nowrap; }

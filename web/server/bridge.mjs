@@ -56,6 +56,8 @@ const { settingsFromNativeDefault, verifyNativePermissionApplied } =
   await import(pathToFileURL(resolve('dist/gateway/nativePermission.js')).href);
 const { listProjectDirectories, resolveProjectDirectory } =
   await import(pathToFileURL(resolve('dist/gateway/projectDirectories.js')).href);
+const { inspectGitProject, ensureTaskWorktree } =
+  await import(pathToFileURL(resolve('dist/gateway/schedulerWorktree.js')).href);
 const { createAttachmentUploader } =
   await import(pathToFileURL(resolve('dist/gateway/attachments.js')).href);
 const { ScheduleTaskCalls, scheduleTaskTool, listScheduleModelsTool } =
@@ -140,16 +142,6 @@ function enableDshHost(){
   dshMonitor??=new DshCompletionMonitor({host:dshHost,path:dshMonitorPath,emit:event=>dshNotices.observeDsh(localHostId,event)});
   try{dshMonitor.start();}catch{/* A damaged notification state must not disable chat. */}
   return dshHost;
-}
-async function dshProjectRoot(projectId) {
-  const value = await requestLocalGateway('project/read', { projectId });
-  const project = value?.project;
-  if (project?.id !== projectId || !Array.isArray(project.roots)) throw Error('PROJECT_UNAVAILABLE');
-  if (project.metadata?.['mobileui.agent'] === 'codex') throw Error('PROJECT_AGENT_MISMATCH');
-  const first = project.roots[0];
-  const path = typeof first === 'string' ? first : first?.path;
-  if (typeof path !== 'string' || !/^[A-Za-z]:[\\/]/.test(path)) throw Error('PROJECT_ROOT_UNAVAILABLE');
-  return path;
 }
 const automationMethods = new Set([
   'automation/list', 'automation/inbox', 'automation/runs', 'automation/read',
@@ -523,7 +515,7 @@ const server = http.createServer((req, res) => {
         res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store'});
         res.flushHeaders();
         const emit=event=>{if(!abort.signal.aborted)res.write(JSON.stringify(event)+'\n');};
-        await executeDshScheduled(enableDshHost(),task,emit,abort.signal);
+        await executeDshScheduled(enableDshHost(),task,emit,abort.signal,{inspectGitProject,ensureTaskWorktree,stateDirectory:resolve('.state')});
         emit({type:'done'});
       }catch(error){
         if(!abort.signal.aborted){
@@ -974,7 +966,7 @@ function allowedFrame(msg) {
   }
   if (msg.method === 'web/projectCreate') {
     return subset(p, ['name', 'locator', 'idempotencyKey', 'agent']) &&
-      Object.keys(p).length === 4 && ['codex','dsh'].includes(p.agent) &&
+      Object.keys(p).length === 4 && p.agent === 'codex' &&
       typeof p.name === 'string' && [...p.name.trim()].length >= 1 &&
       [...p.name].length <= 80 && !/[\x00-\x1f]/.test(p.name) &&
       typeof p.locator === 'string' && /^r\d{1,2}(?:\/[\w%.-]+){0,13}$/.test(p.locator) &&
@@ -1151,7 +1143,6 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
       const result = await internalRequest('project/read', { projectId });
       const project = result?.project;
       if (!project || project.id !== projectId || !Array.isArray(project.roots)) throw Error('PROJECT_UNAVAILABLE');
-      if (project.metadata?.['mobileui.agent'] === 'dsh') throw Error('PROJECT_AGENT_MISMATCH');
       const root = project.roots.map((r) => typeof r === 'string' ? r : r?.path)
         .find((r) => typeof r === 'string' && /^[A-Za-z]:[\\/]/.test(r));
       if (!root) throw Error('PROJECT_ROOT_UNAVAILABLE');
@@ -1394,7 +1385,7 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
         const cwd = await resolveProjectDirectory(msg.params.locator);
         return internalRequest('project/create', {
           name: msg.params.name.trim(), roots: [{ path: cwd }],
-          idempotencyKey: msg.params.idempotencyKey, metadata: {'mobileui.agent': msg.params.agent},
+          idempotencyKey: msg.params.idempotencyKey,
         });
       })().then((result) => safeSend(JSON.stringify({ id: msg.id, result })))
         .catch(() => safeSend(JSON.stringify({ id: msg.id, error: {
@@ -1514,7 +1505,7 @@ server.on('upgrade', (req, socket, head) => {
         peerUrl.pathname = '/peer/dsh';
         relayDshPeer(client, peerUrl.href, host.credential);
       } else {
-        try { void attachDshBrowser(client, enableDshHost(), dshProjectRoot, localHostId, publishDshVerified); }
+        try { void attachDshBrowser(client, enableDshHost(), {list:listProjectDirectories,resolve:resolveProjectDirectory}, localHostId, publishDshVerified); }
         catch { client.close(1011, 'DSH unavailable'); }
       }
       return;

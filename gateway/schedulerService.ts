@@ -2,7 +2,7 @@ import { resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { SchedulerStore, type Task } from './scheduler.js';
 import { executeScheduledTask, SchedulerNativeClient } from './schedulerRunner.js';
-import { inspectGitProject, ensureTaskWorktree } from './schedulerWorktree.js';
+import { inspectGitProject } from './schedulerWorktree.js';
 import { callDshScheduler } from './dshSchedulerClient.js';
 import type { QuotaGuardGate } from './quotaGuardState.js';
 
@@ -85,29 +85,14 @@ export class SchedulerService {
     return run;
   }
 
-  private async dshCwd(task:Task,run:boolean):Promise<string>{
-    const client=new SchedulerNativeClient(this.upstream);
-    try{
-      await client.connect();
-      const result=await client.request('project/read',{projectId:task.projectId});
-      const project=(result.project??result) as Params;
-      if(!object(project)||project.id!==task.projectId||!Array.isArray(project.roots)||!project.roots.length)throw Error('PROJECT_NOT_FOUND');
-      const root=project.roots[0];const path=typeof root==='string'?root:object(root)?root.path:null;
-      if(typeof path!=='string')throw Error('PROJECT_ROOT_INVALID');
-      if(task.workspaceMode!=='worktree')return path;
-      if(run)return ensureTaskWorktree(path,task.id,dirname(this.stateFile));
-      const git=await inspectGitProject(path);
-      return task.threadId?resolve(dirname(this.stateFile),'automation-worktrees',task.id,git.relativeProject):path;
-    }finally{client.close();}
-  }
   private async runDsh(task:Task,callbacks:Parameters<typeof executeScheduledTask>[2]):Promise<void>{
     if(!this.dshPort)throw Error('DSH_SCHEDULE_UNAVAILABLE');
-    await callDshScheduler(this.dshPort,dirname(this.stateFile),task,await this.dshCwd(task,true),'run',callbacks);
+    await callDshScheduler(this.dshPort,dirname(this.stateFile),task,'run',callbacks);
   }
   private async checkNativeSelection(task: Task): Promise<void> {
     if(task.backend==='dsh'){
       if(!this.dshPort)throw Error('DSH_SCHEDULE_UNAVAILABLE');
-      await callDshScheduler(this.dshPort,dirname(this.stateFile),task,await this.dshCwd(task,false),'check');return;
+      await callDshScheduler(this.dshPort,dirname(this.stateFile),task,'check');return;
     }
     const client = new SchedulerNativeClient(this.upstream);
     try {

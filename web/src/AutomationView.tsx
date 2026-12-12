@@ -14,7 +14,6 @@ type Props = {
   models: Record<HostId, NativeModel[]>;
   dshModels: Record<HostId, NativeModel[]>;
   dshStatus: Record<HostId, string>;
-  enableDsh:()=>void;
 
   onOpenThread: (host: HostId, threadId: string) => void;
   onNewChat: () => void;
@@ -58,7 +57,7 @@ const scheduleLabel = (s: TaskSchedule) => {
   return time;
 };
 
-export function AutomationView({ hosts, initialHost, initialReminder, projects, models, dshModels,dshStatus,enableDsh,
+export function AutomationView({ hosts, initialHost, initialReminder, projects, models, dshModels,dshStatus,
   onOpenThread, onNewChat }: Props) {
   const [host, setHost] = useState<HostId>(initialHost);
   const [mode, setMode] = useState<Mode>('list');
@@ -103,7 +102,7 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
   const ownerLabel = (task: OwnedTask) => [hostName(task.hostId),task.backend==='dsh'?'DSH':'Codex', task.projectId &&
     projects.find((p) => p.hostId === task.hostId && p.id === task.projectId)?.name]
     .filter(Boolean).join(' · ');
-  const hostProjects = projects.filter((project) => project.hostId === host);
+  const hostProjects = projects.filter((project) => project.hostId === host && project.agent === (draft.backend??'codex'));
   const hostModels = (draft.backend==='dsh'?dshModels:models)[host] ?? [];
   const draftModel = hostModels.find((model) => modelValue(model) === draft.model);
   const selectedModel = (selected?.backend==='dsh'?dshModels:models)[selected?.hostId??host]?.find((model) => modelValue(model) === selected?.model);
@@ -210,10 +209,9 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
     ++detailsVersion.current;
     const target = task?.hostId ?? initialHost;
     setHost(target);
-    const value = task ?? defaultInput(projects.find((p) => p.hostId === target)?.id ?? '');
+    const value = task ?? defaultInput(projects.find((p) => p.hostId === target && p.agent === 'codex')?.id ?? '');
     const s = value.schedule;
     setSelected(task ?? null);
-    if(value.backend==='dsh')enableDsh();
     setDraft({ name: value.name, prompt: value.prompt, projectId: value.projectId,
       schedule: s, timeZone: value.timeZone, conversationMode: value.conversationMode,
       threadId: value.threadId, model: value.model, modelMode: value.modelMode, backend:value.backend??'codex', effort: value.effort,
@@ -330,12 +328,12 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
         onChange={(event) => {
           const target = event.target.value as HostId;
           setHost(target);
-          setDraft((old) => ({ ...old, projectId: projects.find((p) => p.hostId === target)?.id ?? '',
+          setDraft((old) => ({ ...old, projectId: projects.find((p) => p.hostId === target && p.agent === (old.backend??'codex'))?.id ?? '',
             model: null, effort: null, threadId: null }));
         }}>
         {hosts.map(({ id, displayName }) => <option key={id} value={id}>{displayName}</option>)}
       </select></label>}
-      {!reminder&&<label>Agent<select value={draft.backend??'codex'} disabled={busy||!!draft.threadId} onChange={e=>{const backend=e.target.value as 'codex'|'dsh';if(backend==='dsh')enableDsh();setDraft(old=>({...old,backend,model:null,effort:null,threadId:null}));}}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>}
+      {!reminder&&<label>Agent<select value={draft.backend??'codex'} disabled={busy||!!draft.threadId} onChange={e=>{const backend=e.target.value as 'codex'|'dsh';setDraft(old=>({...old,backend,projectId:projects.find(p=>p.hostId===host&&p.agent===backend)?.id??'',model:null,effort:null,threadId:null}));}}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>}
       {draft.backend==='dsh'&&!reminder&&dshStatus[host]!=='online'&&<p role="status">DSH 尚未连接</p>}
       <label>模型<select value={reminder ? reminderOption : draft.model ?? ''} disabled={busy} onChange={(event) => {
         const value = event.target.value;
