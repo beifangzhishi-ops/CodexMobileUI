@@ -21,13 +21,25 @@ test('one web local bubble is replaced by the native item without a timestamp', 
   assert.deepEqual(visibleOptimisticSubmissions([local], key, [user('turn:server', 'hello')]), []);
 });
 
-test('first-send promotion keeps the bubble during pending-thread navigation', () => {
-  const pendingKey = 'new:6v:none';
+test('first-send promotion moves the bubble exclusively to the native thread', () => {
+  const pendingKey = 'new-chat:first';
   const [local] = addOptimisticSubmission([], draft('first', 'hello', 0, pendingKey), []);
-  const promoted = [{ ...local, key, originKey: pendingKey, status: 'accepted', turnId: 'turn' }];
-  assert.equal(visibleOptimisticSubmissions(promoted, pendingKey, []).length, 1);
+  assert.equal(visibleOptimisticSubmissions([local], pendingKey, []).length, 1);
+  const promoted = [{ ...local, key, status: 'accepted', turnId: 'turn' }];
+  assert.equal(visibleOptimisticSubmissions(promoted, pendingKey, []).length, 0);
   assert.equal(visibleOptimisticSubmissions(promoted, key, []).length, 1);
   assert.deepEqual(visibleOptimisticSubmissions(promoted, key, [user('turn:u', 'hello')]), []);
+});
+
+test('reopening the same new-chat target never displays its earlier pending or uncertain message', () => {
+  const first = addOptimisticSubmission([], draft('first', 'hello', 0, 'new-chat:first'), []);
+  for (const status of ['sending', 'accepted', 'uncertain']) {
+    const previous = first.map(item => ({ ...item, status }));
+    assert.deepEqual(visibleOptimisticSubmissions(previous, 'new-chat:second', []), []);
+    const second = addOptimisticSubmission(previous, draft('second', 'hello', 0, 'new-chat:second'), []);
+    assert.deepEqual(visibleOptimisticSubmissions(second, 'new-chat:second', []).map(item => item.id), ['second']);
+    assert.equal(second.at(-1).expectedMatchCount, 1);
+  }
 });
 
 test('repeated identical user text consumes one optimistic bubble per native item', () => {

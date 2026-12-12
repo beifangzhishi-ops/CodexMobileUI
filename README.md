@@ -66,6 +66,9 @@ does not lose the marker set during native bridge creation. Legacy WebViews
 without the frame-aware native messaging feature remain unsupported.
 
 The new-chat screen shows the selected project's name before the first message.
+Each new-chat visit has independent pending-message state. On native thread
+creation the pending bubble moves to that thread; reopening the same target
+does not display a previous submission. Unsent text drafts remain target-scoped.
 
 ## 2026-11-24 Native conversation controls
 

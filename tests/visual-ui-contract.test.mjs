@@ -41,10 +41,17 @@ test('conversation context and native-history refresh stay above the scrolling m
 
 test('new-chat drafts are scoped to host, project and Agent', () => {
   assert.match(webApp, /JSON\.stringify\(\[host,project,backend\]\)/);
-  assert.match(webApp, /const draftKey = active \? 'thread:'[\s\S]+? : newDraftKey\(newHost,newProject,newBackend\);/);
-  assert.match(webApp, /navigationKey\.current = destination/);
-  assert.doesNotMatch(webApp, /setNewChatId|setNewChatId\(/);
+  assert.match(webApp, /const draftKey = activeId \? 'thread:' \+ activeId : newDraftKey\(newHost,newProject,newBackend\);/);
   assert.doesNotMatch(webApp, /'new:draft'/);
+});
+
+test('new-chat pending messages and send navigation are scoped to each visit, not the draft target', () => {
+  assert.match(webApp, /const submissionKey = activeId \? 'thread:' \+ activeId : 'new-chat:' \+ newChatId;/);
+  assert.match(webApp, /function createNewChat\([\s\S]*?const id = localMessageId\(\);\s*navigationKey\.current = 'new-chat:' \+ id;\s*setNewChatId\(id\);/);
+  assert.match(webApp, /visibleOptimisticSubmissions\(\s*optimisticSubmissions, submissionKey,/);
+  assert.match(webApp, /key: sendingSubmissionKey, text: value/);
+  assert.match(webApp, /navigationKey\.current === sendingSubmissionKey/);
+  assert.doesNotMatch(webApp, /originKey|navigationKey\.current === sendingKey/);
 });
 
 test('native model is per-thread and new threads prewarm the chosen model', () => {
