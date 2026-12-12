@@ -27,7 +27,7 @@ test('unread client settings reject invalid records', () => {
   assert.deepEqual(readUnreadThreads('{malformed'), {});
 });
 
-test('workbench project context targets are coordinator-owned', () => {
-  assert.deepEqual(contextTargetFromAttributes('workbench', '6v', 'wb-1'), {kind: 'workbench', hostId: '6v', id: 'wb-1'});
-  assert.equal(contextTargetFromAttributes('workbench', 'noha', 'wb-1'), null);
+test('project context targets retain their owning host', () => {
+  assert.deepEqual(contextTargetFromAttributes('project', 'noha', 'project-1'), {kind:'project',hostId:'noha',id:'project-1'});
+  assert.equal(contextTargetFromAttributes('unknown', '6v', 'project-1'), null);
 });

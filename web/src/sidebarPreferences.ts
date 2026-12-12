@@ -2,11 +2,9 @@
  * Local presentation state for the one shared browser / Android WebView UI.
  * Canonical projects, threads and shared pins remain owned by the servers.
  */
-import { validHostId, type HostId } from './types.ts';
 
 export type SidebarPreferences = {
   showAllRecent: boolean;
-  collapsedHosts: HostId[];
   openedProjects: string[];
   collapsedSections: string[];
   sidebarOpen: boolean | null;
@@ -23,7 +21,6 @@ export const MAX_SIDEBAR_WIDTH = 480;
 export function defaultSidebarPreferences(): SidebarPreferences {
   return {
     showAllRecent: true,
-    collapsedHosts: [],
     openedProjects: [],
     collapsedSections: [],
     // Preserve the responsive first-visit defaults: open on desktop,
@@ -51,8 +48,6 @@ export function parseSidebarPreferences(value: unknown, legacySections?: unknown
   const sections = 'collapsedSections' in raw ? raw.collapsedSections : legacySections;
   return {
     showAllRecent: typeof raw.showAllRecent === 'boolean' ? raw.showAllRecent : true,
-    collapsedHosts: ids(raw.collapsedHosts).filter((host): host is HostId =>
-      validHostId(host)),
     openedProjects: ids(raw.openedProjects),
     collapsedSections: ids(sections).filter((section) => validSections.has(section)),
     sidebarOpen: typeof raw.sidebarOpen === 'boolean' ? raw.sidebarOpen : null,

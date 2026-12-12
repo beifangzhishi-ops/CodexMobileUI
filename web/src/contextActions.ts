@@ -1,15 +1,15 @@
 import { validHostId, type HostId } from './types.ts';
 
-export type ContextKind = 'thread' | 'project' | 'workbench' | 'message' | 'file' | 'image';
+export type ContextKind = 'thread' | 'project' | 'message' | 'file' | 'image';
 export type ContextTarget = { kind: ContextKind; hostId: HostId; id: string;
   origin?: 'user' | 'assistant'; itemId?: string; linkIndex?: number };
 
 export function contextTargetFromAttributes(kind: string | null, host: string | null,
   id: string | null, origin?: string | null, itemId?: string | null,
   linkIndex?: string | null): ContextTarget | null {
-  if (kind !== 'thread' && kind !== 'project' && kind !== 'workbench' && kind !== 'message' &&
+  if (kind !== 'thread' && kind !== 'project' && kind !== 'message' &&
       kind !== 'file' && kind !== 'image') return null;
-  if (!validHostId(host) || (kind === 'workbench' && host !== '6v') || !id ||
+  if (!validHostId(host) || !id ||
       id.length > (kind === 'file' ? 4096 : 256)) return null;
   const index = linkIndex === undefined || linkIndex === null || linkIndex === ''
     ? undefined : Number(linkIndex);

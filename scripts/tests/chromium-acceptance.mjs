@@ -170,92 +170,6 @@ try {
     await screenshot(projectPage, resolve(screenshotDir, 'project-narrow.png'));
   } finally { projectPage.close(); }
 
-  const workbenchPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/workbench.chromium.html`);
-  try {
-    await waitUntil(()=>workbenchPage.evaluate('document.querySelectorAll(".workbench-member").length === 4'),'workbench settings');
-    await workbenchPage.command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-    const dimensions=await workbenchPage.evaluate('({width:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth})');
-    assert.ok(dimensions.scrollWidth<=dimensions.width,JSON.stringify(dimensions));
-    await screenshot(workbenchPage,resolve(screenshotDir,'workbench-narrow.png'));
-    await workbenchPage.evaluate('document.querySelector(".workbench-rule").scrollIntoView({block:"start"}); document.querySelector(".workbench-rule details").open=true; true');
-    await screenshot(workbenchPage,resolve(screenshotDir,'workbench-conflict-narrow.png'));
-    await click(workbenchPage,'.workbench-rule details button');
-    assert.equal(await workbenchPage.evaluate('document.querySelector(".workbench-rule textarea").value'), '# Rule A\nBuild on 6v.');
-    await click(workbenchPage,'.workbench-rule footer button:last-child');
-    await waitUntil(()=>workbenchPage.evaluate('document.querySelector(".workbench-rule footer button:last-child").disabled'),'workbench conflict save');
-    await workbenchPage.command('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
-    await screenshot(workbenchPage,resolve(screenshotDir,'workbench-desktop.png'));
-  } finally {workbenchPage.close();}
-
-  const createPage=await page(`http://127.0.0.1:${webPort}/tests/fixtures/workbench.chromium.html?create`);
-  try{
-    await waitUntil(()=>createPage.evaluate('!!document.querySelector(".workbench-create")'),'workbench creation');
-    const get=expression=>createPage.evaluate(expression);
-    assert.equal(await get('document.querySelector(".workbench-create footer button:last-child").disabled'),true);
-    assert.equal(await get('document.querySelector(".workbench-create input").disabled'),true);
-    assert.equal(await get('document.querySelectorAll(".workbench-create select").length'),0,'harness is part of the project choice');
-    assert.equal(await get('document.querySelectorAll(".workbench-picker-option").length'),0,'closed picker renders no options');
-    const options=()=>get('Array.from(document.querySelectorAll(".workbench-picker-option")).map(o=>({key:JSON.parse(o.dataset.projectKey),label:o.textContent}))');
-    await click(createPage,'.workbench-picker-toggle');
-    await waitUntil(()=>get('document.querySelectorAll(".workbench-picker-option").length===5'),'initial page');
-    assert.deepEqual((await options()).map(o=>o.key),[['noha','d','dsh'],['6v','c','codex'],['6v','a','dsh'],['6v','c','dsh'],['noha','d','codex']]);
-    await click(createPage,'.workbench-picker-more');
-    await waitUntil(()=>get('document.querySelectorAll(".workbench-picker-option").length===7'),'more projects');
-    assert.ok((await options()).every(o=>o.label.includes(o.key[2]==='dsh'?'DSH':'Codex')));
-    await click(createPage,'.workbench-picker-option:nth-child(2)');
-    await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Existing Alpha"'),'automatic name');
-    await click(createPage,'.workbench-picker-toggle');
-    await click(createPage,'.workbench-picker-option:first-child');
-    await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Existing Beta"'),'automatic name follows selection');
-    await get(`(()=>{const el=document.querySelector(".workbench-create input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,"Renamed Beta");el.dispatchEvent(new Event("input",{bubbles:true}));return true})()`);
-    await waitUntil(()=>get('document.querySelector(".workbench-create input").value==="Renamed Beta"'),'editable name');
-    await createPage.command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-    const dimensions=await get('({width:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth})');
-    assert.ok(dimensions.scrollWidth<=dimensions.width,JSON.stringify(dimensions));
-    await screenshot(createPage,resolve(screenshotDir,'workbench-create-narrow.png'));
-    await click(createPage,'.workbench-create footer button:last-child');
-    await waitUntil(()=>get('!!document.querySelector("#created-workbench").dataset.id'),'workbench creation acknowledgement');
-    const body=JSON.parse(await get('document.querySelector("#created-workbench").textContent'));
-    assert.equal(body.project.name,'Renamed Beta');
-    assert.deepEqual(body.project.members,[{hostId:'noha',projectId:'d',backends:['dsh']}]);
-    assert.equal(body.project.defaultTarget,JSON.stringify(['noha','d','dsh']));
-  }finally{createPage.close();}
-
-  const associationPage=await page(`http://127.0.0.1:${webPort}/tests/fixtures/workbench.chromium.html?associate`);
-  try{
-    await waitUntil(()=>associationPage.evaluate('!!document.querySelector(".workbench-add-member")'),'workbench association');
-    const get=expression=>associationPage.evaluate(expression);
-    await click(associationPage,'.workbench-picker-toggle');
-    const choices=await get('Array.from(document.querySelectorAll(".workbench-picker-option")).map(o=>JSON.parse(o.dataset.projectKey))');
-    assert.deepEqual(choices,[['6v','a','dsh'],['noha','b','codex']]);
-    assert.equal(await get('document.querySelector(".workbench-add-member").disabled'),true);
-    await click(associationPage,'.workbench-picker-option:first-child');
-    await click(associationPage,'.workbench-add-member');
-    await waitUntil(()=>get('document.querySelectorAll(".workbench-member").length===2'),'same native project other harness linked');
-    assert.equal(await get('document.querySelector("#association-result").dataset.successes'),'0','no success notification for unsaved draft');
-    await click(associationPage,'.workbench-picker-toggle');
-    assert.deepEqual(await get('Array.from(document.querySelectorAll(".workbench-picker-option")).map(o=>JSON.parse(o.dataset.projectKey))'),[['noha','b','codex']]);
-    await click(associationPage,'.workbench-picker-toggle');
-    await click(associationPage,'.shared-settings footer button:last-child');
-    await waitUntil(()=>get('!!document.querySelector("#association-result").textContent'),'association saved');
-    await waitUntil(()=>get('document.querySelector("#association-result").dataset.successes==="1"'),'success notification after association saved');
-    const body=JSON.parse(await get('document.querySelector("#association-result").textContent'));
-    assert.deepEqual(body.project.members,[{hostId:'6v',projectId:'a',backends:['codex','dsh']}]);
-  }finally{associationPage.close();}
-
-  const membersPage=await page(`http://127.0.0.1:${webPort}/tests/fixtures/workbench.chromium.html?members`);
-  try{
-    await waitUntil(()=>membersPage.evaluate('document.querySelectorAll(".workbench-member").length===5'),'first member page');
-    const keys=()=>membersPage.evaluate('Array.from(document.querySelectorAll(".workbench-member")).map(o=>JSON.parse(o.dataset.projectKey)[1])');
-    assert.deepEqual(await keys(),['member-7','member-6','member-5','member-4','member-3']);
-    await membersPage.command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-    assert.equal(await membersPage.evaluate('Array.from(document.querySelectorAll(".workbench-member span")).every(el=>getComputedStyle(el).whiteSpace==="nowrap"&&getComputedStyle(el).fontSize==="12px")'),true);
-    await screenshot(membersPage,resolve(screenshotDir,'workbench-members-compact.png'));
-    await click(membersPage,'.workbench-member-more');
-    await waitUntil(()=>membersPage.evaluate('document.querySelectorAll(".workbench-member").length===8'),'more linked projects');
-    assert.deepEqual(await keys(),['member-7','member-6','member-5','member-4','member-3','member-2','member-1','member-0']);
-  }finally{membersPage.close();}
-
   const activityPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/subagent-activity.chromium.html`);
   try {
     const status = () => activityPage.evaluate(`document.querySelector('.subagent-lifecycle')?.textContent ?? ''`);
@@ -331,7 +245,7 @@ try {
           send(raw) {
             const msg = JSON.parse(raw);
             if (typeof msg.id === 'number') setTimeout(() => fake.onmessage?.({
-              data: JSON.stringify({ id: msg.id, result: { data: [] } }),
+              data: JSON.stringify({ id: msg.id, result: { data: msg.method === 'project/list' ? [{id:'project-'+host,name:'Example '+host,roots:['C:/Example'],metadata:{'mobileui.agent':host==='noha'?'dsh':'codex'}}] : [] } }),
             }), 0);
           },
           close() { fake.readyState = 3; },
@@ -344,7 +258,7 @@ try {
   const rosterPage = await page('http://127.0.0.1:' + webPort + '/', '(' + rosterFixture.toString() + ')()');
   try {
     await rosterPage.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-    await waitUntil(() => rosterPage.evaluate("Array.from(document.querySelectorAll('.tree-host strong')).some(el => el.textContent === 'Third workstation')"), 'third host in real shared sidebar');
+    await waitUntil(() => rosterPage.evaluate("Array.from(document.querySelectorAll('.flat-projects .project-metadata')).some(el => el.textContent.includes('test-peer') && el.textContent.includes('Codex'))"), 'third host in real shared sidebar');
     assert.deepEqual(await rosterPage.evaluate('window.fixtureHostConnections.slice().sort()'), ['6v', 'noha', 'test-peer']);
     await click(rosterPage, '.composer-host-selector[data-popup-trigger]');
     await waitUntil(()=>rosterPage.evaluate("Array.from(document.querySelectorAll('.target-popover button')).some(el=>el.textContent.includes('Third workstation'))"),'host selection popup');
@@ -357,7 +271,7 @@ try {
     await click(rosterPage, '.mobile-menu');
     await waitUntil(() => rosterPage.evaluate("document.querySelector('.sidebar-is-open') !== null"), 'mobile sidebar open');
     await new Promise(resolveWait => setTimeout(resolveWait, 350));
-    assert.ok(await rosterPage.evaluate("Array.from(document.querySelectorAll('.tree-host strong')).some(el => el.textContent === 'Third workstation')"));
+    assert.ok(await rosterPage.evaluate("Array.from(document.querySelectorAll('.flat-projects .project-metadata')).some(el => el.textContent.includes('test-peer') && el.textContent.includes('Codex'))"));
     await screenshot(rosterPage, resolve(screenshotDir, 'multi-host-narrow.png'));
   } finally { rosterPage.close(); }
 

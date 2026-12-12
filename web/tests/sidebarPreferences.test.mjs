@@ -18,11 +18,10 @@ test('new clients keep responsive default and recent project conversations visib
   assert.equal(parseSidebarPreferences(null).sidebarOpen, null);
 });
 
-test('reload retains each project, host, section and entire sidebar state', () => {
+test('reload retains each project, section and entire sidebar state', () => {
   const storage = memoryStorage();
   const selected = {
     showAllRecent: false,
-    collapsedHosts: ['6v'],
     openedProjects: ['6v:project-one', 'noha:project-two'],
     collapsedSections: ['projects', 'recent'],
     sidebarOpen: false,
@@ -49,11 +48,11 @@ test('old section folds migrate without resetting other first-visit defaults', (
 
 test('malformed or overlong cached entries cannot break the sidebar', () => {
   assert.deepEqual(parseSidebarPreferences({
-    showAllRecent: 'false', collapsedHosts: [1, '6v', '6v', 'bad/host', 'a'.repeat(250)],
+    showAllRecent: 'false',
     openedProjects: ['6v:valid', {}], collapsedSections: ['recent', 'bad'],
     sidebarOpen: 'false',
   }), {
-    showAllRecent: true, collapsedHosts: ['6v'],
+    showAllRecent: true,
     openedProjects: ['6v:valid'], collapsedSections: ['recent'], sidebarOpen: null,
     sidebarWidth: 310,
   });

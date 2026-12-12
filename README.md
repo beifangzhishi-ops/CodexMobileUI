@@ -17,7 +17,7 @@ previews are routed to the owning host, not to the Coordinator's own Gateway.
 See [multi-host configuration](docs/multi-host.md) for registration and current
 native-client and quota-protection limitations.
 
-- Multi-host connection through a private Tailscale network, with native Codex conversations and project management.
+- Multi-host connection through a private Tailscale network, with a flat native project list showing device and Harness, and native conversation management.
 - Streaming messages, tool activity, model selection, permissions, approvals, goals, side chats and context compaction.
 - Codex and DSH approvals and questions appear above the input in the conversation that requested them. Collapse a card to read earlier messages and reopen it to finish answering. The sidebar and side-chat tabs mark conversations that need a response. The main action favors a one-time grant. The arrow opens additional scopes offered for that request.
 - Completed turns collapse their intermediate activity under a native elapsed-time summary, leaving the final reply visible; the same expandable view is used in main and side chats.

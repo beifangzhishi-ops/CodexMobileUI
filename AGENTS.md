@@ -28,7 +28,7 @@
 ## DSH integration
 
 - DSH uses its own MobileUI-owned DshHome and agents directory and the official npm Web profile; never copy account credentials or mutate unrelated homes. Bind native Web Host to loopback and keep its token private.
-- In conversation lists and search results, keep titles unprefixed and display the Harness type (Codex or DSH) alongside the host metadata. Always display both device name and Harness type in conversation rows, including within independent Agent projects and workbench projects.
+- In conversation lists and search results, keep titles unprefixed and display the Harness type (Codex or DSH) alongside the host metadata. Always display both device name and Harness type in conversation rows, including within projects.
 - Preserve backend and host identity throughout chat, file publication, notifications, settings and tasks. DSH projects use the verified first directory; tasks reuse the existing Gateway task store and explicit backend dispatch. DSH has no Codex quota or permanent-delete controls.
 - Project DSH user transcript bubbles only from native user/message events whose source.kind is user; retain context events in the journal for native cursors and turn boundaries. Never filter user-authored text by content.
 - Use native DSH input parts and Skill syntax. Only durable native assistant text can authorize explicit file links. YAML editing is limited to the dedicated profile patch with revision checks. No MobileUI login or credential editor.
@@ -114,18 +114,7 @@
 - Maintain README.md (current state), AGENTS.md (rules), docs/architecture.md (system), docs/mobile-host.md (host runbook), docs/roadmap.md (verification) and docs/funnel-deployment.md (public network security). Delete obsolete paths and dead code rather than keeping shims.
 - 6v is the authoritative complete development repository. noha is a **Host-only deployment** at its single `CodexMobileUI` root (no `host-runtime/` sibling deployment, no Android/Web source or dev dependencies). Sync only compiled `dist/gateway`, `dist/shared`, host launch/task scripts, and host-only runtime dependencies as necessary. Do not sync the Codex `.runtime` binary, `.env`, `.state`, OAuth tokens, native `CODEX_HOME`, or private user data; those are separately owned by noha. Do not run the legacy noha `sync-mobile-host.ps1` release updater which recreates `host-runtime`. Commit validated source changes and push only to an already configured remote; never create a public remote without permission.
 
-## Workbench project boundaries
+## Projects and native rules
 
-- Workbench projects are Coordinator-owned grouping metadata. Native project
-  IDs, conversations, execution directories, scheduling and model calls remain
-  owned by their native backends. Unlinking or deleting a workbench never
-  deletes a native project or files.
-- New workbench chats inherit the last linked execution target without a
-  mandatory selector. Explicit target changes in the composer are remembered
-  per workbench; never substitute a different Agent merely because a host is offline.
-- Synchronize global native rule files per Harness type, and project AGENTS.md
-  per workbench. Deduplicate verified host-local physical paths (Codex and DSH
-  share the project file), use revision checks and persisted per-file merge
-  bases, and never write Git conflict markers into active rules. Never inject
-  rules into turns. Divergent initial files without a verified base require
-  explicit resolution.
+- List native projects directly across all hosts. Show device and Harness metadata in each project row; keep device filtering and native project identity. Do not introduce a second project grouping entity.
+- Global AGENTS rules synchronize within each Harness. Project AGENTS files are edited through their native project and remain on their owning host. Never inject rules into turns.

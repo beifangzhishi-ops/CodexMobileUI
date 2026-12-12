@@ -36,11 +36,10 @@ import { ToolImage } from './ToolImage';
 import { findToolLogo, parseToolLogos, toolDisplayName, type ToolLogo } from '../../shared/toolVisuals';
 import { MessageMarkdown } from './MessageMarkdown';
 import { ProjectCreateDialog } from './ProjectCreateDialog';
+import { useGlobalRules, RuleEditor } from './GlobalRules';
 import { AutomationView } from './AutomationView';
 import { useAutomationSync } from './automationSync';
 import { useBrowserNotifications } from './useBrowserNotifications';
-import { useWorkbench, WorkbenchCreateDialog, WorkbenchSettings, RuleEditor, belongs, targetKey, projectActivity, type WorkbenchProject } from './WorkbenchProjects';
-import { preferredWorkbenchTarget } from './workbenchTarget';
 import { SettingsView } from './SettingsView';
 import { PublicationPreview, type PublicationTarget } from './PublicationPreview';
 import { ImageViewerSaveActions } from './ImageViewerSaveActions';
@@ -194,33 +193,10 @@ export default function DesktopApp() {
     catch { return defaultSidebarPreferences(); }
   });
   const { conversations, projects, hosts } = live;
-  const workbench=useWorkbench();
-  const [workbenchSettings,setWorkbenchSettings]=useState<string|null>(null);
-  const [independentTarget,setIndependentTarget]=useState<NativeProject|null>(null);
+  const [agentTarget,setAgentTarget]=useState<NativeProject|null>(null);
   const [globalRulesOpen,setGlobalRulesOpen]=useState(false);
   const [globalRulesBackend,setGlobalRulesBackend]=useState<AgentBackend>('codex');
-  const [workbenchError,setWorkbenchError]=useState('');
-  const [workbenchCreate,setWorkbenchCreate]=useState(false);
-  const [lastTargets,setLastTargets]=useState<Record<string,string>>(()=>{try{return JSON.parse(localStorage.getItem('mobileui:workbench-targets')??'{}')??{};}catch{return {};}});
-  useEffect(()=>{try{localStorage.setItem('mobileui:workbench-targets',JSON.stringify(lastTargets));}catch{}},[lastTargets]);
-  const [nativeCreateBackend,setNativeCreateBackend]=useState<AgentBackend|undefined>();
-  const [pendingNativeLink,setPendingNativeLink]=useState<{workbenchId:string;host:string;projectId:string;backend:AgentBackend}|null>(null);
-  const grouped=(host:string,project:string|null,backend:AgentBackend)=>workbench.data.projects.some(p=>belongs(p,host,project,backend));
-  const independentAgents=(p:NativeProject)=>projectAgents(p).filter(b=>!grouped(p.hostId,p.id,b));
-  const fullyGrouped=(p:NativeProject)=>independentAgents(p).length===0;
-  const currentWorkbenchSettings=workbench.data.projects.find(p=>p.id===workbenchSettings);
-  useEffect(()=>{
-    if(!pendingNativeLink)return;
-    const link=pendingNativeLink;
-    const matches=projects.filter(p=>p.hostId===link.host&&p.id===link.projectId&&p.agent===link.backend);
-    const group=workbench.data.projects.find(p=>p.id===link.workbenchId);
-    if(matches.length!==1||!group)return;
-    setPendingNativeLink(null);
-    const native=matches[0];
-    void workbench.mutate({action:'put',project:{...group,members:[...group.members,{hostId:native.hostId,projectId:native.id,backends:[link.backend]}]}})
-      .then(next=>{if(next.projects.some(p=>p.id===group.id&&belongs(p,native.hostId,native.id,link.backend)))setNotice('关联成功');})
-      .catch(e=>setWorkbenchError(String(e)));
-  },[pendingNativeLink,projects,workbench.data.revision]);
+  const globalRules=useGlobalRules(globalRulesOpen);
 
 
   const getProjectName = (id: string | null, hostId?: HostId) =>
@@ -236,7 +212,6 @@ export default function DesktopApp() {
   newHostRef.current = newHost;
   const [newProject, setNewProject] = useState<string | null>(null);
   const [hostFilter, setHostFilter] = useState<'all' | HostId>('all');
-  const [hostCollapsed, setHostCollapsed] = useState<HostId[]>(initialSidebar.collapsedHosts);
   const [openedProjects, setOpenedProjects] = useState<string[]>(initialSidebar.openedProjects);
   const [projectThreadLimits, setProjectThreadLimits] = useState<Record<string, number>>({});
   const [showAllRecent, setShowAllRecent] = useState(initialSidebar.showAllRecent);
@@ -248,7 +223,6 @@ export default function DesktopApp() {
     .map((pin) => pin.hostId + ':' + pin.id), [sharedPins.items]);
   const pinnedProjectIds = useMemo(() => sharedPins.items.filter((pin) => pin.type === 'project')
     .map((pin) => pin.hostId + ':' + pin.id), [sharedPins.items]);
-  const pinnedWorkbenchIds = useMemo(() => sharedPins.items.filter(pin => pin.type === 'workbench').map(pin => pin.id), [sharedPins.items]);
   const [threadCompletions, setThreadCompletions] =
     useState<ThreadCompletionsSnapshot>(savedThreadCompletions);
   const completionsRevision = useRef(threadCompletions.revision);
@@ -470,8 +444,7 @@ export default function DesktopApp() {
     }));
   }, [currentHost, currentQuota]);
   const currentProject = active ? active.project : newProject;
-  const currentWorkbench = workbench.data.projects.find(p=>belongs(p,currentHost,currentProject,currentBackend));
-  const landingProjectName = !active ? (currentWorkbench?.name??getProjectName(newProject, currentHost)) : undefined;
+  const landingProjectName = !active ? getProjectName(newProject, currentHost) ?? undefined : undefined;
   // Each unsent draft is scoped to its explicit execution target.
   const newDraftKey = (host:HostId,project:string|null,backend:AgentBackend)=>'new:'+JSON.stringify([host,project,backend]);
   const draftKey = activeId ? 'thread:' + activeId : newDraftKey(newHost,newProject,newBackend);
@@ -678,19 +651,16 @@ export default function DesktopApp() {
   const sidebarConversations = useMemo<SidebarConversation[]>(() => conversations.filter((item) => !item.attachedToThreadId).map(({
     id, hostId, title, status, project, archived, updatedAt,
   }) => ({ id, hostId, title, status, project, archived, updatedAt })), [sidebarSignature]);
-  const workbenchActivity = useMemo(() => projectActivity(sidebarConversations), [sidebarConversations]);
   const recents = useMemo(() => [...sidebarConversations].filter((item) =>
     (hostFilter === 'all' || item.hostId === hostFilter) &&
     Boolean(item.archived) === showArchived &&
     (showArchived || !pinnedIds.includes(conversationKey(item.hostId, item.id))) &&
-    (showAllRecent || !item.project || showArchived) &&
-    (showArchived || !grouped(item.hostId,item.project,isDshSession(item.id)?'dsh':'codex'))
-  ).sort((a, b) => b.updatedAt - a.updatedAt), [sidebarConversations, hostFilter, showAllRecent, showArchived, pinnedIds,workbench.data.projects]);
+    (showAllRecent || !item.project || showArchived)
+  ).sort((a, b) => b.updatedAt - a.updatedAt), [sidebarConversations, hostFilter, showAllRecent, showArchived, pinnedIds]);
   const showRecentRefreshStatus = sidebarRefreshing && !collapsedSections.includes('recent') && recents.length > recentLimit;
   const pinnedProjects = useMemo(() => projects.filter((item) =>
-    !fullyGrouped(item) && pinnedProjectIds.includes(conversationKey(item.hostId, item.id)) &&
-    (hostFilter === 'all' || item.hostId === hostFilter)), [projects, pinnedProjectIds, hostFilter, workbench.data.projects]);
-  const visibleWorkbenches = workbench.data.projects.filter(p => hostFilter === 'all' || p.members.some(m => m.hostId === hostFilter));
+    pinnedProjectIds.includes(conversationKey(item.hostId, item.id)) &&
+    (hostFilter === 'all' || item.hostId === hostFilter)), [projects, pinnedProjectIds, hostFilter]);
   const pinnedConversations = useMemo(() => sidebarConversations.filter((item) =>
     pinnedIds.includes(conversationKey(item.hostId, item.id)) && !item.archived &&
     (hostFilter === 'all' || item.hostId === hostFilter))
@@ -913,11 +883,11 @@ export default function DesktopApp() {
   useEffect(() => {
     try {
       saveSidebarPreferences(window.localStorage, {
-        showAllRecent, collapsedHosts: hostCollapsed, openedProjects,
+        showAllRecent, openedProjects,
         collapsedSections, sidebarOpen, sidebarWidth,
       });
     } catch { /* No storage available in this WebView/browser profile. */ }
-  }, [showAllRecent, hostCollapsed, openedProjects, collapsedSections, sidebarOpen, sidebarWidth]);
+  }, [showAllRecent, openedProjects, collapsedSections, sidebarOpen, sidebarWidth]);
   useEffect(() => {
     const resize = () => setSidebarWidth((width) => clampSidebarWidth(width, window.innerWidth));
     window.addEventListener('resize', resize);
@@ -933,7 +903,7 @@ export default function DesktopApp() {
       }
       if (e.key === 'Escape') {
         setSearchOpen(false); setPopup(null); setGoalEditor(false); setImageViewer(null);
-        setProjectCreateOpen(false); setWorkbenchCreate(false);setWorkbenchSettings(null);setGlobalRulesOpen(false); setContextMenu(null); setRenameTarget(null); setChatFind(null);
+        setProjectCreateOpen(false); setAgentTarget(null); setGlobalRulesOpen(false); setContextMenu(null); setRenameTarget(null); setChatFind(null);
         setPublicationTarget(null);
         setSidePanelFor(null);
       }
@@ -944,7 +914,7 @@ export default function DesktopApp() {
       else if (publicationTarget) { setPublicationTarget(null); event.preventDefault(); }
       else if (renameTarget) { setRenameTarget(null); event.preventDefault(); }
       else if (projectCreateOpen) { setProjectCreateOpen(false); event.preventDefault(); }
-      else if(workbenchCreate||workbenchSettings||independentTarget||globalRulesOpen){setWorkbenchCreate(false);setWorkbenchSettings(null);setIndependentTarget(null);setGlobalRulesOpen(false);event.preventDefault();}
+      else if(agentTarget||globalRulesOpen){setAgentTarget(null);setGlobalRulesOpen(false);event.preventDefault();}
       else if (settingsOpen) {
         setSettingsOpen(false); setSettingsProject(null); event.preventDefault();
       }
@@ -980,7 +950,7 @@ export default function DesktopApp() {
       window.removeEventListener('codexdesktop:toggle-sidebar', nativeToggleSidebar);
       window.removeEventListener('codexdesktop:search', nativeSearch);
     };
-  }, [imageViewer, publicationTarget, renameTarget, projectCreateOpen, settingsOpen, quotaDetail, workbenchCreate,workbenchSettings,independentTarget,globalRulesOpen,
+  }, [imageViewer, publicationTarget, renameTarget, projectCreateOpen, settingsOpen, quotaDetail, agentTarget,globalRulesOpen,
     searchOpen, contextMenu, inlineRename, chatFind, goalEditor, renaming,
     popup, sidebarOpen, view, sidePanelFor, activeId]);
   useEffect(() => {
@@ -1072,12 +1042,6 @@ export default function DesktopApp() {
   }
 
   function createNewChat(host = newHost, project: string | null = null, backend: AgentBackend = 'codex') {
-    const group = workbench.data.projects.find(p=>belongs(p,host,project,backend));
-    const member = group?.members.find(m=>m.hostId===host&&m.projectId===project&&m.backends.includes(backend));
-    if(group&&member){
-      const key=targetKey(member,backend);
-      setLastTargets(old=>old[group.id]===key?old:{...old,[group.id]:key});
-    }
     // Keep the original target's draft; never copy unsent text to a different Agent.
     const id = localMessageId();
     navigationKey.current = 'new-chat:' + id;
@@ -1620,22 +1584,8 @@ export default function DesktopApp() {
       </div>
     </div>;
   }
-  function launchWorkbench(p:WorkbenchProject,key:string){
-    const member=p.members.find(m=>m.backends.some(b=>targetKey(m,b)===key));
-    const backend=member?.backends.find(b=>targetKey(member,b)===key);
-    if(!member||!backend)return;
-    const native=projects.find(project=>project.hostId===member.hostId&&project.id===member.projectId);
-    if(native&&!projectAgents(native).includes(backend)){setNotice('PROJECT_AGENT_MISMATCH');return;}
-    createNewChat(member.hostId,member.projectId,backend);
-  }
-  function startWorkbench(p:WorkbenchProject){
-    const targets=p.members.flatMap(m=>m.backends.map(b=>targetKey(m,b)));
-    const target=preferredWorkbenchTarget(targets,lastTargets[p.id],p.defaultTarget,workbenchActivity);
-    if(!target){setWorkbenchSettings(p.id);return;}
-    launchWorkbench(p,target);
-  }
-  function sharedProjectRow({ key, name, pin, pinned, children, onNew }: {
-    key: string; name: string; pin: SidebarPin; pinned: boolean; children: SidebarConversation[];
+  function renderProjectRow({ key, name, metadata, pin, pinned, children, onNew }: {
+    key: string; name: string; metadata: string; pin: SidebarPin; pinned: boolean; children: SidebarConversation[];
     onNew: () => void;
   }) {
     const expanded = openedProjects.includes(key);
@@ -1649,7 +1599,7 @@ export default function DesktopApp() {
           aria-expanded={expanded} onClick={() => toggleProject(key)}>
           <ChevronRight size={17} className={expanded ? 'chevron-open' : ''}/></button>
         <button className="project-name" onClick={() => toggleProject(key)}>
-          <Folder size={19}/><span>{name}</span></button>
+          <Folder size={19}/><span className="project-title">{name}</span><small className="project-metadata">{metadata}</small></button>
         <button className={'row-pin project-pin' + (pinned ? ' is-pinned' : '')}
           aria-label={(pinned ? '取消置顶 ' : '置顶 ') + name}
           title={pinned ? '取消置顶项目' : '置顶项目'}
@@ -1666,29 +1616,19 @@ export default function DesktopApp() {
       </> : <button className="empty-project" onClick={onNew}>＋ 新建项目聊天</button>}</div>}
     </div>;
   }
-  function workbenchRow(p: WorkbenchProject) {
-    const children = sidebarConversations.filter(item => !item.archived &&
-      !pinnedIds.includes(conversationKey(item.hostId,item.id)) &&
-      (hostFilter === 'all' || item.hostId === hostFilter) &&
-      belongs(p,item.hostId,item.project,isDshSession(item.id)?'dsh':'codex'));
-    return sharedProjectRow({ key: 'workbench:' + p.id, name: p.name,
-      pin: { type: 'workbench', hostId: '6v', id: p.id }, pinned: pinnedWorkbenchIds.includes(p.id),
-      children, onNew: () => startWorkbench(p) });
-  }
-  function launchIndependentProject(project: NativeProject) {
-    const available = independentAgents(project);
+  function launchProject(project: NativeProject) {
+    const available = projectAgents(project);
     if (available.length===1){createNewChat(project.hostId,project.id,available[0]);return;}
-    if(available.length>1)setIndependentTarget(project);
+    if(available.length>1)setAgentTarget(project);
   }
   function projectRow(project: NativeProject) {
     const key = conversationKey(project.hostId, project.id);
     const children = sidebarConversations.filter(item => item.project === project.id &&
       item.hostId === project.hostId && !item.archived &&
-      !grouped(item.hostId,item.project,isDshSession(item.id)?'dsh':'codex') &&
       !pinnedIds.includes(conversationKey(item.hostId,item.id)));
-    return sharedProjectRow({ key, name: project.name+(project.agent?' · '+(project.agent==='dsh'?'DSH':'Codex'):''),
+    return renderProjectRow({ key, name: project.name, metadata: project.hostId+' · '+projectAgents(project).map(b=>b==='dsh'?'DSH':'Codex').join('/'),
       pin: { type: 'project', hostId: project.hostId, id: project.id }, pinned: pinnedProjectIds.includes(key),
-      children, onNew: () => launchIndependentProject(project) });
+      children, onNew: () => launchProject(project) });
   }
   function latestForkableTurnId(conversation: Conversation | SidebarConversation | null): string | null {
     if (!conversation || !('messages' in conversation)) return null;
@@ -1773,8 +1713,6 @@ export default function DesktopApp() {
     ? conversations.find((item) => item.hostId === contextMenu.hostId && item.id === contextMenu.id) : null;
   const contextProject = contextMenu?.kind === 'project'
     ? projects.find((item) => item.hostId === contextMenu.hostId && item.id === contextMenu.id) : null;
-  const contextWorkbench = contextMenu?.kind === 'workbench'
-    ? workbench.data.projects.find(p => p.id === contextMenu.id) : null;
   const contextMessage = contextMenu?.kind === 'message' && active?.hostId === contextMenu.hostId
     ? active.messages.find((item) => item.id === contextMenu.id) : null;
   const chatFindMatches = active && chatFind?.key === conversationKey(active.hostId, active.id) &&
@@ -1872,31 +1810,15 @@ export default function DesktopApp() {
             <div className="section-header"><button className="section-toggle" aria-expanded={!collapsedSections.includes('pinned')}
               onClick={() => toggleSection('pinned')}>置顶<ChevronRight size={15} className={collapsedSections.includes('pinned') ? '' : 'chevron-open'}/></button></div>
             {!collapsedSections.includes('pinned') && <div className="pinned-section">
-              {visibleWorkbenches.filter(p => pinnedWorkbenchIds.includes(p.id)).map(workbenchRow)}
               {pinnedProjects.map((project) => projectRow(project))}
               {pinnedConversations.map((item) => conversationRow(item, false, 'pinned'))}
-              {!visibleWorkbenches.some(p => pinnedWorkbenchIds.includes(p.id)) && !pinnedProjects.length && !pinnedConversations.length &&
+              {!pinnedProjects.length && !pinnedConversations.length &&
                 <div className="empty-recents">点击项目或对话旁的图钉即可置顶</div>}
             </div>}
             <div className="section-header"><button className="section-toggle" aria-expanded={!collapsedSections.includes('projects')}
               onClick={() => toggleSection('projects')}>项目<ChevronRight size={15} className={collapsedSections.includes('projects') ? '' : 'chevron-open'}/></button>
-              {!collapsedSections.includes('projects') && <button aria-label="新建项目" title="创建项目" onClick={() => { setWorkbenchCreate(true); setWorkbenchError(''); setPopup(null); closeOnMobile(); }}><Plus size={21}/></button>}</div>
-            {!collapsedSections.includes('projects') && <>
-            {workbenchError&&<div className="empty-recents" role="alert">{workbenchError}</div>}
-            {visibleWorkbenches.filter(p => !pinnedWorkbenchIds.includes(p.id)).map(workbenchRow)}
-            <div className="section-header"><span>独立 Agent 项目</span><button title="创建原生项目" onClick={()=>{setNativeCreateBackend(undefined);setProjectCreateOpen(true);}}><Plus size={17}/></button></div>
-            {hosts.filter((host) => hostFilter === 'all' || host.id === hostFilter).map((host) => {
-              const collapsed = hostCollapsed.includes(host.id);
-              return <div className="host-tree" key={host.id}>
-                <button className="tree-host" onClick={() => toggle(hostCollapsed, host.id, setHostCollapsed)} aria-expanded={!collapsed}>
-                  <ChevronRight size={17} className={collapsed ? '' : 'chevron-open'} />
-                  <Monitor size={19} /><strong>{host.displayName}</strong><span className={'host-demo-dot ' + live.status[host.id]} title={'连接状态：' + live.status[host.id]} />
-                </button>
-                {!collapsed && <div className="tree-projects">{projects.filter((p) => p.hostId === host.id && !fullyGrouped(p) &&
-                  !pinnedProjectIds.includes(conversationKey(p.hostId, p.id))).map(projectRow)}</div>}
-              </div>;
-            })}
-            </>}
+              {!collapsedSections.includes('projects') && <button aria-label="新建项目" title="创建项目" onClick={() => { setProjectCreateOpen(true); setPopup(null); closeOnMobile(); }}><Plus size={21}/></button>}</div>
+            {!collapsedSections.includes('projects') && <div className="flat-projects">{projects.filter(p=>(hostFilter==='all'||p.hostId===hostFilter)&&!pinnedProjectIds.includes(conversationKey(p.hostId,p.id))).map(projectRow)}</div>}
             <div className="section-header recent-header"><button className="section-toggle"
               aria-expanded={!collapsedSections.includes('recent')} onClick={() => toggleSection('recent')}>
               {showArchived ? '已归档对话' : '最近对话'}
@@ -2371,20 +2293,10 @@ export default function DesktopApp() {
                 }}>{effortLabels[item] ?? item}{effectiveEffort === item && <Check className="check-icon" size={16}/>}</button>)}
               </div>}
               {popup === 'project' && <div className="popover composer-popover target-popover"><span className="popover-heading">新聊天目标电脑 / 项目</span>
-                {!active&&currentWorkbench&&<>
-                  <span className="popover-heading">{currentWorkbench.name}</span>
-                  {currentWorkbench.members.flatMap(m=>m.backends.map(backend=>
-                    <button key={targetKey(m,backend)} aria-pressed={newHost===m.hostId&&newProject===m.projectId&&newBackend===backend}
-                      onClick={()=>launchWorkbench(currentWorkbench,targetKey(m,backend))}>
-                      <Folder size={16}/>{m.hostId} · {backend==='dsh'?'DSH':'Codex'} · {projects.find(p=>p.hostId===m.hostId&&p.id===m.projectId)?.name??currentWorkbench.name}
-                      {newHost===m.hostId&&newProject===m.projectId&&newBackend===backend&&<Check className="check-icon" size={16}/>}
-                    </button>))}
-                  <div className="popover-divider"/>
-                </>}
                 {hosts.map((host) => <button key={host.id} onClick={() => { createNewChat(host.id); }}><Monitor size={17}/>{host.displayName}{!active && newHost === host.id && <Check className="check-icon" size={16}/>}</button>)}
-                <div className="popover-divider"/>{projects.filter((p) => p.hostId === currentHost).flatMap(p=>projectAgents(p).filter(backend=>active||!currentWorkbench||!belongs(currentWorkbench,p.hostId,p.id,backend)).map(backend=>
-                  <button key={p.id+':'+backend} aria-pressed={!active && newProject === p.id && newBackend===backend} onClick={() => createNewChat(p.hostId, p.id,backend)}>
-                    <Folder size={16}/>{p.name} · {backend==='dsh'?'DSH':'Codex'}{!active && newProject === p.id && newBackend===backend && <Check className="check-icon" size={16}/>}
+                <div className="popover-divider"/>{projects.flatMap(p=>projectAgents(p).map(backend=>
+                  <button key={p.hostId+':'+p.id+':'+backend} aria-pressed={!active && newHost===p.hostId && newProject === p.id && newBackend===backend} onClick={() => createNewChat(p.hostId, p.id,backend)}>
+                    <Folder size={16}/>{p.name} · {p.hostId} · {backend==='dsh'?'DSH':'Codex'}{!active && newHost===p.hostId && newProject === p.id && newBackend===backend && <Check className="check-icon" size={16}/>}
                   </button>))}
                 <p className="popover-footnote">已有会话不可直接更换所属电脑。</p>
               </div>}
@@ -2396,21 +2308,17 @@ export default function DesktopApp() {
       drafts={sideDrafts} setDraft={setSideDraft} initialSelection={sideInitialSelection}
       onClose={() => setSidePanelFor(null)}/>}
 
-    {workbenchCreate&&<WorkbenchCreateDialog activity={workbenchActivity} projects={projects} snapshot={workbench.data} loaded={workbench.loaded}
-      mutate={workbench.mutate} onClose={()=>setWorkbenchCreate(false)}
-      onCreated={id=>{setWorkbenchCreate(false);setWorkbenchError('');setNotice('关联成功');setWorkbenchSettings(id);setOpenedProjects(old=>old.includes('workbench:'+id)?old:[...old,'workbench:'+id]);}}/>}
-    {currentWorkbenchSettings&&!projectCreateOpen&&<WorkbenchSettings activity={workbenchActivity} key={currentWorkbenchSettings.id} project={currentWorkbenchSettings} snapshot={workbench.data} projects={projects} mutate={workbench.mutate} onAssociationSaved={()=>setNotice('关联成功')} onClose={()=>setWorkbenchSettings(null)} onCreateNative={backend=>{setNativeCreateBackend(backend);setProjectCreateOpen(true);}}/>}
-    {independentTarget&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true">
-      <header><strong>{independentTarget.name} · Agent</strong><button onClick={()=>setIndependentTarget(null)}><X size={20}/></button></header>
-      {independentAgents(independentTarget).map(backend=><button className="workbench-target" key={backend} onClick={()=>{createNewChat(independentTarget.hostId,independentTarget.id,backend);setIndependentTarget(null);}}>{independentTarget.hostId} · {backend==='dsh'?'DSH':'Codex'}</button>)}
+    {agentTarget&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true">
+      <header><strong>{agentTarget.name} · Agent</strong><button onClick={()=>setAgentTarget(null)}><X size={20}/></button></header>
+      {projectAgents(agentTarget).map(backend=><button className="project-agent-target" key={backend} onClick={()=>{createNewChat(agentTarget.hostId,agentTarget.id,backend);setAgentTarget(null);}}>{agentTarget.hostId} · {backend==='dsh'?'DSH':'Codex'}</button>)}
     </section></div>}
     {globalRulesOpen&&<div className="modal-backdrop settings-backdrop"><section className="shared-settings" role="dialog" aria-modal="true"><header><strong>全局规则</strong><button onClick={()=>setGlobalRulesOpen(false)}><X size={20}/></button></header>
       <label>Agent<select value={globalRulesBackend} onChange={e=>setGlobalRulesBackend(e.target.value as AgentBackend)}><option value="codex">Codex</option><option value="dsh">DSH</option></select></label>
-      <RuleEditor key={globalRulesBackend} ruleKey={'global:'+globalRulesBackend} snapshot={workbench.data} mutate={workbench.mutate}/>
+      <RuleEditor key={globalRulesBackend} ruleKey={'global:'+globalRulesBackend} snapshot={globalRules.data} mutate={globalRules.mutate}/>
     </section></div>}
     {settingsOpen && <SettingsView key={settingsProject ? settingsProject.hostId + ':' + settingsProject.id : 'general'}
       onGlobalRules={()=>{setSettingsOpen(false);setGlobalRulesOpen(true);}}
-      initialBackend={currentBackend}
+      initialBackend={settingsProject ? projects.find(p=>p.hostId===settingsProject.hostId&&p.id===settingsProject.id)?.agent??currentBackend : currentBackend}
       dshStatus={live.dsh.status}
       codexStatus={live.status}
       dshRequest={live.dsh.request}
@@ -2438,10 +2346,9 @@ export default function DesktopApp() {
     {projectCreateOpen && <ProjectCreateDialog
       hosts={hosts.map((host) => host.id)}
       initialHost={currentHost}
-      initialAgent={nativeCreateBackend}
       request={live.request}
       refresh={live.refresh}
-      onCreated={currentWorkbenchSettings?(host,projectId,backend)=>setPendingNativeLink({workbenchId:currentWorkbenchSettings.id,host,projectId,backend}):(host,projectId,backend)=>createNewChat(host,projectId,backend)}
+      onCreated={(host,projectId,backend)=>createNewChat(host,projectId,backend)}
       onClose={() => setProjectCreateOpen(false)}/>}
     {searchOpen && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setSearchOpen(false); }}>
       <div role="dialog" aria-modal="true" aria-label="搜索所有聊天" className="search-dialog">
@@ -2548,16 +2455,10 @@ export default function DesktopApp() {
             () => void modifyThread(contextThread, 'archive'))}
           {!isDshSession(contextThread.id) && contextOption('删除对话', Trash2, () => void modifyThread(contextThread, 'delete'),
             false, true)}
-        </> : contextWorkbench ? <>
-          <div className="context-menu-caption">{contextWorkbench.name}</div>
-          {contextOption('新建项目聊天', SquarePen, () => startWorkbench(contextWorkbench))}
-          {contextOption(pinnedWorkbenchIds.includes(contextWorkbench.id) ? '取消置顶' : '置顶项目', Pin, () =>
-            void changePin({ type: 'workbench', hostId: '6v', id: contextWorkbench.id }, !pinnedWorkbenchIds.includes(contextWorkbench.id)))}
-          {contextOption('项目设置', Settings, () => setWorkbenchSettings(contextWorkbench.id))}
         </> : contextProject ? <>
           <div className="context-menu-caption">{contextProject.name}</div>
           {contextOption('新建项目聊天', SquarePen, () =>
-            launchIndependentProject(contextProject))}
+            launchProject(contextProject))}
           {contextOption(pinnedProjectIds.includes(conversationKey(contextProject.hostId, contextProject.id)) ?
             '取消置顶' : '置顶项目', Pin, () => void changePin({
               type: 'project', hostId: contextProject.hostId, id: contextProject.id,

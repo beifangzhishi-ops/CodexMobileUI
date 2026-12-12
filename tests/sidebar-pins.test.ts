@@ -24,9 +24,6 @@ test('6v owns one pin list, with idempotent concurrent writes from both clients'
     assert.deepEqual((await storeA.set(thread, false)).items, [project]);
     await assert.rejects(storeB.set({ ...thread, hostId: 'other' }, true), /PINS_INVALID_PARAMS/);
     await assert.rejects(storeB.set(thread, 'yes'), /PINS_INVALID_PARAMS/);
-    const workbench = { type: 'workbench' as const, hostId: '6v', id: project.id };
-    assert.deepEqual((await storeA.set(workbench, true)).items, [project, workbench]);
-    await assert.rejects(storeB.set({...workbench, hostId: 'noha'}, true), /PINS_INVALID_PARAMS/);
-    assert.deepEqual((await storeB.set(workbench, false)).items, [project]);
+    await assert.rejects(storeB.set({type: 'unknown', hostId: '6v', id: project.id}, true), /PINS_INVALID_PARAMS/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

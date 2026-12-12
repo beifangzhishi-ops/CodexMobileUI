@@ -3,14 +3,14 @@ import { existsSync } from 'node:fs';
 import { open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export type SidebarPin = { type: 'project' | 'thread' | 'workbench'; hostId: string; id: string };
+export type SidebarPin = { type: 'project' | 'thread'; hostId: string; id: string };
 export type SidebarPinSnapshot = { revision: number; items: SidebarPin[] };
 
 function validPin(value: unknown): value is SidebarPin {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const pin = value as Record<string, unknown>;
   return Object.keys(pin).length === 3 &&
-    (pin.type === 'project' || pin.type === 'thread' || (pin.type === 'workbench' && pin.hostId === '6v')) &&
+    (pin.type === 'project' || pin.type === 'thread') &&
     typeof pin.hostId === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(pin.hostId) && !['all', 'constructor', 'prototype'].includes(pin.hostId) &&
     typeof pin.id === 'string' && /^[\w-]{1,128}$/.test(pin.id);
 }
