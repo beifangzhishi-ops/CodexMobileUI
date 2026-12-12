@@ -118,6 +118,9 @@
   IDs, conversations, execution directories, scheduling and model calls remain
   owned by their native backends. Unlinking or deleting a workbench never
   deletes a native project or files.
+- New workbench chats inherit the last linked execution target without a
+  mandatory selector. Explicit target changes in the composer are remembered
+  per workbench; never substitute a different Agent merely because a host is offline.
 - Synchronize global native rule files per Harness type, and project AGENTS.md
   per workbench. Deduplicate verified host-local physical paths (Codex and DSH
   share the project file), use revision checks and persisted per-file merge
