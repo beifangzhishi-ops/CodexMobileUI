@@ -9,6 +9,7 @@ import { readDshPublicationText } from './dshPublication.mjs';
 import { dshProjectId, validDshProjectId, nativeWorkspaceId, dshWorkspace } from './dshWorkspaces.mjs';
 import { scheduledDshSessions } from './dshScheduler.mjs';
 
+export const DSH_MAX_FRAME = 16 * 1024 * 1024;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const ident = value => typeof value === 'string' && ID.test(value);
 const obj = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -280,23 +281,40 @@ export class DshAgentConnection {
         const address=method==='childFollow'?await this.#childAddress(p):{kind:'session',sessionId:p.sessionId};
         const id=method==='childFollow'?p.childId:p.sessionId;
         const key=method==='childFollow'?p.sessionId+':'+id:id;
-        if (this.#streams.has(key)) this.#streams.get(key)();
-        if (this.#streams.size >= 8 && !this.#streams.has(key)) throw Error('DSH_FOLLOW_LIMIT');
+        this.#streams.get(key)?.();
+        if (this.#streams.size >= 8) throw Error('DSH_FOLLOW_LIMIT');
         return new Promise((resolve, reject) => {
-          let first = true;
-          const timer = setTimeout(() => { this.#streams.get(key)?.(); this.#streams.delete(key); reject(Error('DSH_FOLLOW_TIMEOUT')); }, 15_000);
-          const stop = peer.stream('session/follow', request({ address, assistantStream: true, maxMessages: 100 }), frame => {
-            if (first) {
-              first = false; clearTimeout(timer);
-              if (frame?.type !== 'snapshot' || frame.header?.id !== id || (method==='childFollow'&&frame.header.parentSession!==p.sessionId)) { stop(); this.#streams.delete(key); reject(Error('DSH_SNAPSHOT_INVALID')); return; }
-              resolve(frame);
-            } else this.send({ type: method==='childFollow'?'childSession':'session', sessionId:p.sessionId, ...(method==='childFollow'?{childId:id}:{}), frame });
-          }, error => {
-            clearTimeout(timer); this.#streams.delete(key);
-            if (first) reject(error || Error('DSH_FOLLOW_ENDED'));
-            else this.send({ type: method==='childFollow'?'childEnded':'sessionEnded', sessionId:p.sessionId, ...(method==='childFollow'?{childId:id}:{}) });
-          });
-          this.#streams.set(key, stop);
+          let first = true, stopped = false, stop;
+          const current = () => this.#streams.get(key) === cancel;
+          const cancel = (reason = 'DSH_FOLLOW_CANCELLED') => {
+            if (stopped) return;
+            stopped = true;
+            clearTimeout(timer);
+            if (current()) this.#streams.delete(key);
+            stop?.();
+            if (first) reject(Error(reason));
+          };
+          const timer = setTimeout(() => cancel('DSH_FOLLOW_TIMEOUT'), 15_000);
+          this.#streams.set(key, cancel);
+          try {
+            stop = peer.stream('session/follow', request({ address, assistantStream: true, maxMessages: 100 }), frame => {
+              if (stopped || !current()) return;
+              if (first) {
+                if (frame?.type !== 'snapshot' || frame.header?.id !== id || (method==='childFollow'&&frame.header.parentSession!==p.sessionId)) {
+                  cancel('DSH_SNAPSHOT_INVALID'); return;
+                }
+                first = false; clearTimeout(timer); resolve(frame);
+              } else this.send({ type: method==='childFollow'?'childSession':'session', sessionId:p.sessionId, ...(method==='childFollow'?{childId:id}:{}), frame });
+            }, error => {
+              if (stopped || !current()) return;
+              stopped = true; clearTimeout(timer); this.#streams.delete(key);
+              if (first) reject(error || Error('DSH_FOLLOW_ENDED'));
+              else this.send({ type: method==='childFollow'?'childEnded':'sessionEnded', sessionId:p.sessionId, ...(method==='childFollow'?{childId:id}:{}) });
+            });
+            if (stopped) stop();
+          } catch (error) {
+            cancel(error?.message || 'DSH_FOLLOW_FAILED');
+          }
         });
       }
       case 'unfollow': this.#streams.get(p.sessionId)?.(); this.#streams.delete(p.sessionId); return {};
@@ -403,7 +421,7 @@ export async function attachDshBrowser(browser, host, directories, hostId, publi
   }
   const pending = new Set();
   browser.on('message', (bytes, binary) => {
-    if (binary || bytes.length > 16 * 1024 * 1024) return browser.close(1009);
+    if (binary || bytes.length > DSH_MAX_FRAME) return browser.close(1009);
     let message;
     try { message = JSON.parse(bytes.toString()); } catch { return browser.close(1003); }
     if (!validDshRequest(message) || pending.has(message.id) || pending.size >= 16) {
@@ -420,7 +438,7 @@ export async function attachDshBrowser(browser, host, directories, hostId, publi
 
 /** Coordinator forwards a DSH connection only to the registered private peer. */
 export function relayDshPeer(browser, url, credential) {
-  const upstream = new WebSocket(url, { headers: { Authorization: 'Bearer ' + credential }, handshakeTimeout: 10_000, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false });
+  const upstream = new WebSocket(url, { headers: { Authorization: 'Bearer ' + credential }, handshakeTimeout: 10_000, maxPayload: DSH_MAX_FRAME, perMessageDeflate: false });
   upstream.on('message', (data, binary) => { if (browser.readyState === WebSocket.OPEN && !binary) browser.send(data, { binary: false }); });
   browser.on('message', (data, binary) => {
     if (upstream.readyState !== WebSocket.OPEN || binary) return browser.close(1008);

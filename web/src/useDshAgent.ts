@@ -6,6 +6,7 @@ import { hasAbsolutePaths } from './pathHosts';
 import { dshConversations, dshProjects, dshModels, dshSnapshot, dshFrame, dshHistory, dshProjectionModel, dshModelSelection, dshContext, dshQueue, dshGoal, type DshJournal } from './dshProtocol';
 import type { PermissionMode, SendOptions } from './useLiveCodex';
 import { approvalKey, type DshApproval } from './approvalState';
+import { DshFollow } from './dshFollow';
 
 type Status = 'connecting' | 'online' | 'offline';
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number };
@@ -22,8 +23,7 @@ export function useDshAgent(hosts: Host[]) {
   const peers = useRef(new Map<HostId, Peer>());
   const seq = useRef(0);
   const journals = useRef(new Map<string, DshJournal>());
-  const buffered = useRef(new Map<string, unknown[]>());
-  const followed = useRef(new Map<HostId, string>());
+  const followed = useRef(new DshFollow<ReturnType<typeof dshHistory>['messages']>());
   const controls = useRef(new Map<string,{values:Record<string,unknown>; seqs:Map<string,number>}>());
   const [projections,setProjections] = useState<Record<string,Record<string,unknown>>>({});
   const [status,setStatus] = useState<Record<HostId,Status>>({});
@@ -73,13 +73,17 @@ export function useDshAgent(hosts: Host[]) {
       return prev?{...canonical,messages:prev.messages,activeTurnId:prev.activeTurnId,runningSinceMs:prev.runningSinceMs,syncPending:prev.syncPending}:canonical;
     })]);
   },[request]);
-  const select = useCallback(async(host:HostId,id:string)=>{
-    const old=followed.current.get(host);
-    if(old&&old!==id)await request(host,'unfollow',{sessionId:old}).catch(()=>{});
-    followed.current.set(host,id);
-    const k=key(host,id); buffered.current.set(k,[]);
-    try{
+  const select = useCallback((host:HostId,id:string)=>{
+    const peer=peers.current.get(host);
+    return followed.current.select(host,id,peer,async({previous,frames,assertCurrent})=>{
+      const check=()=>{
+        assertCurrent();
+        if(!peer?.ready||peers.current.get(host)!==peer)throw Error('DSH_CONNECTION_LOST');
+      };
+      if(previous&&previous!==id)await request(host,'unfollow',{sessionId:previous}).catch(()=>{});
+      check();
       const snap=obj(await request(host,'follow',{sessionId:id}));
+      check();
       let journal=dshSnapshot(snap);
       control(host,id,journal.projections,Number(obj(snap.projections).asOfSeq??journal.cursor));
       const throughSeq=journal.cursor;
@@ -87,13 +91,14 @@ export function useDshAgent(hosts: Host[]) {
         const beforeSeq=Number(journal.records[0]?.seq);
         if(!Number.isSafeInteger(beforeSeq)||beforeSeq<0)throw Error('DSH_HISTORY_CURSOR');
         const older=dshSnapshot(await request(host,'page',{sessionId:id,beforeSeq,throughSeq}));
+        check();
         if(!older.records.length||Number(older.records[0].seq)>=beforeSeq)throw Error('DSH_HISTORY_CURSOR');
         journal={...journal,records:[...older.records.filter(e=>Number(e.seq)<beforeSeq),...journal.records],hasMore:older.hasMore};
       }
       if(journal.hasMore)throw Error('DSH_HISTORY_LIMIT');
-      for(const f of buffered.current.get(k)??[])journal=dshFrame(journal,f);
+      for(const f of frames)journal=dshFrame(journal,f);
       return apply(host,id,journal);
-    }finally{buffered.current.delete(k);}
+    });
   },[request,apply,control]);
   const hostIds=hosts.map(h=>h.id).sort().join(',');
   useEffect(()=>{
@@ -118,7 +123,7 @@ export function useDshAgent(hosts: Host[]) {
         }
         if(f.type==='ready'){
           peer.ready=true;setStatus(s=>({...s,[host]:'online'}));
-          void refresh(host).then(()=>{const id=followed.current.get(host);if(id)return select(host,id);}).catch(()=>{});
+          void refresh(host).then(()=>{const id=followed.current.target(host);if(id)return select(host,id);}).catch(()=>{});
           void request(host,'models').then(v=>setModels(s=>({...s,[host]:dshModels(v)}))).catch(()=>{});
           void request(host,'permissions').then(v=>{
             const options=obj(v).options;
@@ -138,8 +143,9 @@ export function useDshAgent(hosts: Host[]) {
         }else if(f.type==='sessionEnded'&&typeof f.sessionId==='string'){
           const id=f.sessionId;setConversations(all=>all.map(c=>c.hostId===host&&c.id===id?{...c,syncPending:true}:c));
         }else if(f.type==='session'&&typeof f.sessionId==='string'){
-          const k=key(host,f.sessionId),b=buffered.current.get(k),j=journals.current.get(k);
-          if(b)b.push(f.frame);else if(j)apply(host,f.sessionId,dshFrame(j,f.frame));
+          if(followed.current.target(host)!==f.sessionId)return;
+          const j=journals.current.get(key(host,f.sessionId));
+          if(!followed.current.buffer(host,f.sessionId,f.frame)&&j)apply(host,f.sessionId,dshFrame(j,f.frame));
         }else if(f.type==='listChanged'){
           const old=refreshTimers.get(host);if(old)clearTimeout(old);
           refreshTimers.set(host,window.setTimeout(()=>void refresh(host).catch(()=>{}),300));
@@ -158,6 +164,7 @@ export function useDshAgent(hosts: Host[]) {
       };
       ws.onclose=()=>{
         peer.ready=false;
+        followed.current.disconnect(host,peer);
         for(const p of peer.pending.values()){clearTimeout(p.timer);p.reject(Error('DSH_CONNECTION_LOST'));}
         peer.pending.clear();
         if(disposed)return;

@@ -43,6 +43,10 @@ proof that a native turn was accepted.
 - Upload chunks receive a cumulative `received` byte count from the authenticated
   Gateway. Display `received / total` rather than estimated or transmitted bytes.
   The last 100% of bytes is not equivalent to attachmentFinish confirmation.
+- The Codex draft upload batch belongs to its originating host and WebSocket
+  connection. A replacement connection invalidates its ready state; retained
+  draft files are prepared again without replaying an earlier native turn.
+  Every upload RPC and the final native send verify that connection ownership.
 - Native `userMessage` may contain text and `localImage` in one item. Preserve
   that single user item and present the image as a previewable attachment.
 - Uploaded file references embedded in the documented native turn text are

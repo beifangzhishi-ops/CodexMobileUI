@@ -8,6 +8,7 @@ const app = read('App.tsx');
 const webApp = read('web/src/DesktopApp.tsx');
 const uiStyle = read('web/src/desktop.css');
 const client = read('web/src/useLiveCodex.ts');
+const attachmentPreparation = read('web/src/attachmentPreparation.ts');
 const newThreadPermission = read('web/src/newThreadPermission.ts');
 const bridge = read('web/server/bridge.mjs');
 const config = JSON.parse(read('app.json'));
@@ -220,7 +221,8 @@ test('shared frontend keeps real status, events, permissions, models and image u
   assert.match(client, /thread\/goal\/set/);
   assert.match(client, /thread\/settings\/update/);
   assert.match(client, /thread\/resume/);
-  assert.match(client, /web\/image\/start/);
+  assert.match(client, /from '\.\/attachmentPreparation'/);
+  assert.match(attachmentPreparation, /web\/image\/start/);
   assert.match(webApp, /<MessageImage/);
   assert.match(webApp, /<ToolImage/);
   assert.match(webApp, /WebQuotaRing/);

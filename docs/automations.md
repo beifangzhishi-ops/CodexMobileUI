@@ -45,6 +45,10 @@ The shared browser/WebView stores task mutations in a persistent, per-origin
 local queue before returning to the list. The mounted app attempts synchronization
 on save, reconnection and every five seconds, including while viewing chats.
 Pending records overlay the last confirmed task list and retain their host.
+Synchronization has independent host and task-type lanes, with at most one
+mutation in flight per lane. Transiently failed entries rotate behind untried
+entries; an offline host or slow native model check does not block another
+host or a model-free reminder.
 One mutation per task may be pending at a time. A failed validation or revision
 conflict remains visible until dismissed. Server receipts are committed with
 the task mutation in SQLite and contain only an operation hash and acknowledgement;

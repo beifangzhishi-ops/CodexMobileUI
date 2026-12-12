@@ -14,7 +14,10 @@ export type PendingTask = {
 const prefix = 'mobileui:automation:pending:';
 const cacheKey = 'mobileui:automation:rows';
 const change = 'mobileui:automation-change';
-const running = new Set<string>();
+const running = new Map<string, string>();
+const lastAttempt = new Map<string, number>();
+let attemptSequence = 0;
+const laneOf = (item: PendingTask) => JSON.stringify([item.hostId, item.task.modelMode === 'none']);
 const permanent = new Set(['INVALID_PARAMS', 'INVALID_TASK', 'INVALID_SCHEDULE', 'INVALID_TIME_ZONE',
   'SCHEDULE_IN_PAST', 'TASK_LIMIT', 'TASK_NOT_FOUND', 'TASK_CONFLICT', 'OPERATION_CONFLICT',
   'PROJECT_NOT_FOUND', 'MODEL_NOT_FOUND', 'EFFORT_NOT_SUPPORTED', 'THREAD_PROJECT_MISMATCH', 'PROJECT_ROOT_INVALID']);
@@ -71,14 +74,24 @@ export function enqueueTask(hostId: HostId, method: Mutation, params: Record<str
   notify();
 }
 export function discardRejectedTask(item: PendingTask): void {
-  if (!item.error || running.has(item.operationId)) return;
+  if (!item.error || running.get(laneOf(item)) === item.operationId) return;
   localStorage.removeItem(prefix + item.operationId); notify();
 }
 export async function flushTaskQueue(): Promise<void> {
-  const items = pendingTasks().filter(item => !item.error && !running.has(item.operationId))
-    .sort((a, b) => Number(b.task.modelMode === 'none') - Number(a.task.modelMode === 'none'));
-  await Promise.all(items.slice(0, Math.max(0, 4 - running.size)).map(async item => {
-    running.add(item.operationId);
+  const queue = pendingTasks();
+  const present = new Set(queue.map(item => item.operationId));
+  for (const id of lastAttempt.keys()) if (!present.has(id)) lastAttempt.delete(id);
+  const items = queue.filter(item => !item.error)
+    .sort((a, b) => (lastAttempt.get(a.operationId) ?? 0) - (lastAttempt.get(b.operationId) ?? 0));
+  // Keep offline hosts and slow model validation from blocking independent reminders.
+  const selected = items.filter(item => {
+    const lane = laneOf(item);
+    if (running.has(lane)) return false;
+    running.set(lane, item.operationId);
+    lastAttempt.set(item.operationId, ++attemptSequence);
+    return true;
+  });
+  await Promise.all(selected.map(async item => {
       try {
         const result = await taskRequest(item.hostId, item.method, item.params) as { ok?: boolean };
         if (!result?.ok) throw Error('AUTOMATION_UNAVAILABLE');
@@ -97,7 +110,7 @@ export async function flushTaskQueue(): Promise<void> {
         if (permanent.has(message)) {
           localStorage.setItem(prefix + item.operationId, JSON.stringify({ ...item, error: message })); notify();
         }
-      } finally { running.delete(item.operationId); }
+      } finally { running.delete(laneOf(item)); }
   }));
 }
 export function useAutomationSync(): void {

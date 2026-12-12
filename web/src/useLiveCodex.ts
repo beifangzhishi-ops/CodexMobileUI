@@ -17,7 +17,7 @@ import {
   parseQuotaGuardSharedState, type QuotaGuardSharedState,
 } from '../../shared/quotaGuard';
 import { desktopFileMessage } from '../../shared/desktopFileReferences';
-import { uploadDocument } from './documentUpload';
+import { attachmentOwnerMatches, prepareCodexAttachments, type AttachmentOptions, type PreparedAttachments } from './attachmentPreparation';
 import { hasAbsolutePaths, type PathHosts } from './pathHosts';
 import { displayOriginalPaths, readPathOverlays, storePathOverlay, type PathChange } from './pathOverlays';
 import {
@@ -32,14 +32,14 @@ type Params = Record<string, unknown>;
 type Frame = { id?: number | string; method?: string; params?: Params; result?: unknown; error?: { message?: string; code?: number }; type?: string };
 type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: number };
 type Client = {
-  socket: WebSocket; pending: Map<number, Pending>; seq: number; ready: boolean;
+  socket: WebSocket; pending: Map<number, Pending>; seq: number; ready: boolean; connectionId: number;
   approvals: Map<string, NativeApproval>;
 };
 type HostStatus = 'connecting' | 'online' | 'offline';
 export type PermissionMode = 'default' | 'auto-review' | 'read-only' | 'full-access' | 'custom';
 export type FollowUpMode = 'steer' | 'queue';
 export type SendOptions = {
-  preparedAttachments?: { imagePaths: string[]; uploadedDocuments: { name: string; path: string }[] };
+  preparedAttachments?: PreparedAttachments;
   pathHosts?: PathHosts;
   mentions?: NativeMention[];
   model?: string;
@@ -69,6 +69,8 @@ const threadKey = (hostId: HostId, id: string) => hostId + ':' + id;
 export function useLiveCodex() {
   const [hosts, setHosts] = useState<Host[]>([]);
   const [status, setStatus] = useState<Record<HostId, HostStatus>>({ '6v': 'connecting', noha: 'connecting' });
+  const [attachmentConnections, setAttachmentConnections] = useState<Partial<Record<HostId, number>>>({});
+  const connectionSequence = useRef(0);
   const [errors, setErrors] = useState<Record<HostId, string | null>>({ '6v': null, noha: null });
   const [rateQuota, setRateQuota] = useState<Partial<Record<HostId, RateQuota>>>({});
   const [quotaGuard, setQuotaGuard] = useState<QuotaGuardSharedState | null>(null);
@@ -399,44 +401,6 @@ export function useLiveCodex() {
     return messages;
   }, [readThread, refreshQueue, refreshGoal, request]);
 
-  const uploadImage = useCallback(async (hostId: HostId, file: File,
-    onProgress: (received: number) => void, signal?: AbortSignal) => {
-    const limit = 8 * 1024 * 1024;
-    if (file.size < 8 || file.size > limit ||
-      !['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp'].includes(file.type)) {
-      throw Error('IMAGE_FORMAT_OR_SIZE_UNSUPPORTED');
-    }
-    const raw = new Uint8Array(await file.arrayBuffer());
-    const safeName = file.name && file.name.length <= 100 && !/[\\/\x00-\x1f]/.test(file.name)
-      ? file.name : 'clipboard-image';
-    const uploadId = text(obj(await request(hostId, 'web/image/start', {
-      name: safeName, size: raw.byteLength, mime: file.type,
-    })).uploadId);
-    if (!uploadId) throw Error('IMAGE_UPLOAD_START_UNCONFIRMED');
-    try {
-      for (let offset = 0; offset < raw.byteLength;) {
-        if (signal?.aborted) throw Error('UPLOAD_CANCELLED');
-        const bytes = raw.subarray(offset, offset + 48 * 1024);
-        const encoded = btoa(String.fromCharCode(...bytes));
-        const received = Number(obj(await request(hostId, 'web/image/chunk',
-          { uploadId, offset, data: encoded }, 30_000)).received);
-        if (received !== offset + bytes.byteLength) throw Error('IMAGE_UPLOAD_OFFSET_MISMATCH');
-        offset = received;
-        onProgress(offset);
-      }
-      if (signal?.aborted) throw Error('UPLOAD_CANCELLED');
-      const path = text(obj(await request(hostId, 'web/image/finish', { uploadId })).path);
-      if (!path) throw Error('IMAGE_UPLOAD_FINISH_UNCONFIRMED');
-      if (signal?.aborted) throw Error('UPLOAD_CANCELLED');
-      return path;
-    } catch (error) {
-      // Do not retry an ambiguous upload. An orphaned partial upload is only
-      // temporary host storage, never a previously accepted model message.
-      void request(hostId, 'web/image/cancel', { uploadId }, 3000).catch(() => undefined);
-      throw error;
-    }
-  }, [request]);
-
   const readImage = useCallback(async (hostId: HostId, threadId: string,
     itemId: string, imageIndex: number,
     method: 'web/image/read' | 'web/image/assistantRead' | 'web/image/toolRead' = 'web/image/read',
@@ -483,7 +447,7 @@ export function useLiveCodex() {
       const socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') +
         location.host + '/api/connect?host=' + hostId);
       sockets.add(socket);
-      const client: Client = { socket, pending: new Map(), approvals: new Map(), seq: 0, ready: false };
+      const client: Client = { socket, pending: new Map(), approvals: new Map(), seq: 0, ready: false, connectionId: ++connectionSequence.current };
       clients.current.set(hostId, client);
       socket.onmessage = (ev) => {
         if (!alive.current || clients.current.get(hostId) !== client) return;
@@ -497,6 +461,7 @@ export function useLiveCodex() {
           }).then(() => {
             if (!alive.current || clients.current.get(hostId) !== client) return;
             socket.send(JSON.stringify({ method: 'initialized', params: {} }));
+            setAttachmentConnections(all => ({ ...all, [hostId]: client.connectionId }));
             setStatus((s) => ({ ...s, [hostId]: 'online' }));
             void refreshRateQuota(hostId).catch(() => undefined);
             if (hostId === '6v') void refreshQuotaGuard().catch(() => undefined);
@@ -632,6 +597,7 @@ export function useLiveCodex() {
         sockets.delete(socket);
         if (!alive.current || clients.current.get(hostId) !== client) return;
         client.ready = false;
+        setAttachmentConnections(all => ({ ...all, [hostId]: undefined }));
         setStatus((s) => ({ ...s, [hostId]: 'offline' }));
         for (const [key, job] of compactionJobs.current)
           if (key.startsWith(hostId + ':') && compactionBusy(job.phase)) setCompactionPhase(key, 'unknown');
@@ -726,28 +692,21 @@ export function useLiveCodex() {
   }, [request, refreshQueue, readThread, setCompactionPhase]);
 
   const prepareAttachments = useCallback(async (hostId: HostId, files: File[],
-    documents: File[], options: SendOptions) => {
-    const imagePaths: string[] = [];
-    const uploadedDocuments: { name: string; path: string }[] = [];
-    const totalBytes = [...documents, ...files].reduce((size, file) => size + file.size, 0);
-    let uploadedBytes = 0;
-    for (const file of documents) {
-      if (options.signal?.aborted) throw Error('UPLOAD_CANCELLED');
-      const base = uploadedBytes;
-      uploadedDocuments.push(await uploadDocument(hostId, file, request,
-        options.signal, (received) => options.onUploadProgress?.(base + received, totalBytes)));
-      uploadedBytes += file.size;
-    }
-    for (const file of files) {
-      if (options.signal?.aborted) throw Error('UPLOAD_CANCELLED');
-      const base = uploadedBytes;
-      imagePaths.push(await uploadImage(hostId, file, (received) =>
-        options.onUploadProgress?.(base + received, totalBytes), options.signal));
-      uploadedBytes += file.size;
-    }
-    if (options.signal?.aborted) throw Error('UPLOAD_CANCELLED');
-    return { imagePaths, uploadedDocuments };
-  }, [request, uploadImage]);
+    documents: File[], options: AttachmentOptions): Promise<PreparedAttachments> => {
+    const client = clients.current.get(hostId);
+    if (!client?.ready || client.socket.readyState !== WebSocket.OPEN) throw Error('HOST_OFFLINE');
+    const checkConnection = () => {
+      if (clients.current.get(hostId) !== client || !client.ready || client.socket.readyState !== WebSocket.OPEN)
+        throw Error('ATTACHMENT_CONNECTION_LOST');
+    };
+    const result = await prepareCodexAttachments({ hostId, connectionId: client.connectionId }, files, documents,
+      async (host, method, params, timeout) => {
+        checkConnection();
+        return request(host, method, params, timeout);
+      }, options);
+    checkConnection();
+    return result;
+  }, [request]);
 
   const setThreadPermission = useCallback(async (hostId: HostId, threadId: string, mode: PermissionMode) => {
     const key = threadKey(hostId, threadId);
@@ -847,8 +806,16 @@ export function useLiveCodex() {
         } } } : {}),
     };
     if (options.plan && !obj(settings.collaborationMode).settings) throw Error('PLAN_MODEL_UNAVAILABLE');
-    const { imagePaths, uploadedDocuments } = options.preparedAttachments ??
+    const attachmentBatch = options.preparedAttachments ??
       await prepareAttachments(hostId, files, documents, options);
+    const { imagePaths, uploadedDocuments } = attachmentBatch;
+    const assertAttachmentConnection = () => {
+      if (!imagePaths.length && !uploadedDocuments.length) return;
+      const client = clients.current.get(hostId);
+      if (!client?.ready || !attachmentOwnerMatches(attachmentBatch, hostId, client.connectionId) ||
+          client.socket.readyState !== WebSocket.OPEN) throw Error('ATTACHMENT_CONNECTION_LOST');
+    };
+    assertAttachmentConnection();
     if (options.signal?.aborted) throw Error('UPLOAD_CANCELLED');
     options.onUploadsDone?.();
     // This is the exact native Codex Desktop file-reference envelope, shared
@@ -882,6 +849,7 @@ export function useLiveCodex() {
     ];
     let threadId = existingId;
     if (!threadId) {
+      assertAttachmentConnection();
       const response = obj(await request(hostId, 'web/start', { projectId, ...nativePerms,
         ...(nativeModel ? { model: nativeModel.id } : {}),
         ...(options.effort ? { effort: options.effort } : {}) }, 30_000));
@@ -964,6 +932,7 @@ export function useLiveCodex() {
       }
       options.onPermissionApplied?.();
     }
+    assertAttachmentConnection();
     if (!running) startingTurns.current.add(key);
     const response = await (running
       ? request(hostId, 'turn/steer', { threadId: id,
@@ -1076,7 +1045,7 @@ export function useLiveCodex() {
   }, []);
 
   return {
-    prepareAttachments,
+    prepareAttachments, attachmentConnections,
     hosts, status, errors, rateQuota, refreshRateQuota, quotaGuard, refreshQuotaGuard, setQuotaGuardSettings,
     projects, conversations, agentActivityRevision, reportAgentActivity, subscribeSubAgentNotices, models, permissions, threadPermissions, customPermissionChanged, approvals, goals, queues,
     contextUsages, clearContextUsage, compactions, compactThread, recheckCompaction,

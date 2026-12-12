@@ -4,8 +4,42 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { canRecoverDshLease, waitForDshAuth } from '../server/dshHost.mjs';
-import { DshAgentConnection, validDshRequest, validQuestionAnswer } from '../server/dshBridge.mjs';
+import { DshAgentConnection, validDshRequest, validQuestionAnswer, DSH_MAX_FRAME } from '../server/dshBridge.mjs';
 import { readDshRules, writeDshRules, settingMutationAllowed } from '../server/dshSettings.mjs';
+
+test('DSH replacement follow cancels only its own stream and ignores stale callbacks', async () => {
+  const streams = [], frames = [];
+  const peer = {
+    stream(_method, _args, item, end) {
+      const stream = { item, end, cancelled: false };
+      streams.push(stream);
+      return () => { stream.cancelled = true; };
+    }, close() {},
+  };
+  const adapter = new DshAgentConnection(peer, { send: frame => frames.push(frame) });
+  const p = { sessionId: 'session-1' };
+  const old = adapter.dispatch('follow', p);
+  const rejected = assert.rejects(old, /DSH_FOLLOW_CANCELLED/);
+  const next = adapter.dispatch('follow', p);
+  await rejected;
+  assert.equal(streams[0].cancelled, true);
+  streams[0].end(Error('stale callback'));
+  const snapshot = { type: 'snapshot', header: { id: p.sessionId } };
+  streams[1].item(snapshot);
+  assert.deepEqual(await next, snapshot);
+  streams[0].item({ type: 'stale' });
+  streams[1].item({ type: 'delta' });
+  assert.deepEqual(frames, [{ type: 'session', sessionId: p.sessionId, frame: { type: 'delta' } }]);
+  adapter.close();
+  assert.equal(streams[1].cancelled, true);
+});
+
+test('DSH frame budget contains the largest valid upload request', () => {
+  const request = { id: 1, method: 'upload', params: { sessionId: 'session-1', name: 'file.bin', data: Buffer.alloc(8 * 1024 * 1024).toString('base64') } };
+  assert.equal(validDshRequest(request), true);
+  assert.ok(Buffer.byteLength(JSON.stringify(request)) < DSH_MAX_FRAME);
+  assert.ok(Buffer.byteLength(JSON.stringify(request)) > 384 * 1024);
+});
 
 test('DSH cold boot retries loopback readiness but rejects an unprotected endpoint', async () => {
   let attempts = 0;

@@ -372,6 +372,29 @@ try {
     assert.deepEqual(await labels(),completed);
   } finally { timingPage.close(); }
 
+  const attachmentPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/attachment-preparation.chromium.html`);
+  try {
+    const ready = () => attachmentPage.evaluate("document.querySelector('#attachment-state')?.dataset.ready");
+    await waitUntil(() => attachmentPage.evaluate('window.attachmentUploads.length === 1'), 'initial attachment preparation');
+    await click(attachmentPage, '#reconnect');
+    await waitUntil(() => attachmentPage.evaluate('window.attachmentUploads.length === 2'), 'new connection preparation');
+    assert.equal(await attachmentPage.evaluate('window.attachmentUploads[0].signal.aborted'), true);
+    await attachmentPage.evaluate('window.finishUpload(0, 1)');
+    assert.equal(await ready(), '', 'a stale upload must not enable send');
+    await attachmentPage.evaluate('window.finishUpload(1, 2)');
+    await waitUntil(async () => await ready() === '2', 'new connection ready');
+    await click(attachmentPage, '#disconnect');
+    await waitUntil(async () => await ready() === '', 'disconnect invalidates ready batch');
+    await click(attachmentPage, '#reconnect');
+    await waitUntil(() => attachmentPage.evaluate('window.attachmentUploads.length === 3'), 'second reconnection');
+    await attachmentPage.evaluate('window.failUpload(2)');
+    await waitUntil(() => attachmentPage.evaluate("document.querySelector('#attachment-state')?.dataset.failed === 'true'"), 'upload error');
+    await click(attachmentPage, '#retry');
+    await waitUntil(() => attachmentPage.evaluate('window.attachmentUploads.length === 4'), 'explicit upload retry');
+    await attachmentPage.evaluate('window.finishUpload(3, 3)');
+    await waitUntil(async () => await ready() === '3', 'retry ready');
+  } finally { attachmentPage.close(); }
+
   assert.deepEqual(browserErrors, [], `Chromium runtime errors: ${browserErrors.join('; ')}`);
   console.log(`PASS: real Chromium project pagination and parent/child activity at desktop and 390px; screenshots: ${screenshotDir}`);
 } finally {

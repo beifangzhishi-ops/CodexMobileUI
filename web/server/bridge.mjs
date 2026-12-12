@@ -27,7 +27,7 @@ import { readDshRules, writeDshRules } from './dshSettings.mjs';
 import { DshHost } from './dshHost.mjs';
 import { RuntimeManagement, validRuntimeRequest, codexRunningVersion } from './runtimeManagement.mjs';
 import { DshCompletionMonitor } from './dshCompletionMonitor.mjs';
-import { attachDshBrowser, relayDshPeer } from './dshBridge.mjs';
+import { attachDshBrowser, relayDshPeer, DSH_MAX_FRAME } from './dshBridge.mjs';
 import { manageCodexPlugins, validPluginManagement } from './pluginManagement.mjs';
 import { executeDshScheduled, validDshScheduledInput } from './dshScheduler.mjs';
 
@@ -405,6 +405,7 @@ async function globalRulesBody(req){
 const globalRules=coordinator?new GlobalRulesStore(resolve('.state/global-rules.json'),()=>hostRegistry.list().map(h=>h.id),globalRulesAccess):null;
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 384 * 1024, perMessageDeflate: false });
+const dshWss = new WebSocketServer({ noServer: true, maxPayload: DSH_MAX_FRAME, perMessageDeflate: false });
 const assets = resolve('web/dist');
 // Only the coordinator serves browser assets. The private noha agent does not
 // configure a public browser origin and must not evaluate browser-only CSP.
@@ -1490,7 +1491,8 @@ server.on('upgrade', (req, socket, head) => {
           ? !hostRegistry.has(url.searchParams.get('host')) || url.searchParams.size !== 1
           : url.pathname !== '/api/notifications')) { reject(socket); return; }
   } else if (!['/peer', '/peer/dsh'].includes(url.pathname) || url.searchParams.size !== 0 || !privatePeerAuthorized(req)) { reject(socket); return; }
-  wss.handleUpgrade(req, socket, head, (client) => {
+  const dshRoute = url.pathname === '/api/dsh' || url.pathname === '/peer/dsh';
+  (dshRoute ? dshWss : wss).handleUpgrade(req, socket, head, (client) => {
     currentConnections++;
     client.once('close', () => { currentConnections--; });
     if (coordinator && url.pathname === '/api/notifications') {

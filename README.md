@@ -10,6 +10,7 @@ An unofficial self-hosted Android and browser client for Codex App Server and De
 - Compact composer controls show model/effort and Agent/device on separate paired labels; target selection distinguishes projectless host/Agent pairs from native projects.
 - Conversation search, titles, pins, completion markers, file/image attachments, private file previews and inline Visualize.
 - Scheduled tasks with offline synchronization, model-free reminders, notifications and Codex quota protection.
+- Independent task synchronization lanes per host and task type; connection-owned attachment preparation and DSH follow lifecycle.
 - Host-local plugin and runtime management. Install the official npm release on the selected host and activate it on the next runtime start.
 - Global AGENTS synchronization per Harness and native project AGENTS editing.
 

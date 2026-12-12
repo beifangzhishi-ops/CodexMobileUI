@@ -48,6 +48,7 @@ import {
 } from './imageViewer';
 import { useImageLongPress, type MenuPoint } from './useImageLongPress';
 import { documentFileAllowed } from './documentUpload';
+import { usePreparedAttachments } from './usePreparedAttachments';
 import { useFollowLatest } from './useFollowLatest';
 import { ThinkingIndicator } from './ThinkingIndicator';
 import { collectTurnActivity } from './turnActivity';
@@ -598,42 +599,14 @@ export default function DesktopApp() {
   const currentPermission = permissionKey ? live.threadPermissions[permissionKey] : permission;
   const selectedPermission = nextPermission ?? currentPermission;
   const CurrentPermissionIcon = permissionIcons[selectedPermission ?? 'custom'];
-  const { prepareAttachments } = live;
   const connected = currentStatus === 'online';
-  const [retryUpload, setRetryUpload] = useState(0);
-  const [prepared, setPrepared] = useState<{
-    host: HostId;
-    images: typeof pastedImages;
-    documents: typeof pastedDocuments;
-    result: Awaited<ReturnType<typeof prepareAttachments>>;
-  } | null>(null);
-  const [preparingProgress, setPreparingProgress] = useState<number | null>(null);
-  const [preparingFailed, setPreparingFailed] = useState(false);
+  const attachmentConnection = live.attachmentConnections[currentHost];
   const attachmentsDisabled = !dshActive && Boolean(active && followUpMode === 'queue');
   const hasDraftAttachments = pastedImages.length + pastedDocuments.length > 0;
-  const readyAttachments = prepared?.host === currentHost && prepared.images === pastedImages &&
-    prepared.documents === pastedDocuments ? prepared.result : undefined;
-  useEffect(() => {
-    if (dshActive || !connected || attachmentsDisabled || !hasDraftAttachments || readyAttachments) return;
-    const controller = new AbortController();
-    setPreparingProgress(0);
-    setPreparingFailed(false);
-    void prepareAttachments(currentHost, pastedImages.map(({ file }) => file),
-      pastedDocuments.map(({ file }) => file), {
-        pathHosts, signal: controller.signal,
-        onUploadProgress: (received, total) => {
-          if (!controller.signal.aborted) setPreparingProgress(Math.round(100 * received / total));
-        },
-      }).then((result) => {
-        if (!controller.signal.aborted) setPrepared({
-          host: currentHost, images: pastedImages, documents: pastedDocuments, result,
-        });
-      }, () => {
-        if (!controller.signal.aborted) setPreparingFailed(true);
-      });
-    return () => controller.abort();
-  }, [dshActive, connected, currentHost, attachmentsDisabled, hasDraftAttachments, pastedImages, pastedDocuments,
-    pathHosts, prepareAttachments, readyAttachments, retryUpload]);
+  const { readyAttachments, preparingProgress, preparingFailed, retryUpload } = usePreparedAttachments({
+    host: currentHost, connectionId: attachmentConnection, enabled: !dshActive && connected && !attachmentsDisabled,
+    images: pastedImages, documents: pastedDocuments, prepare: live.prepareAttachments,
+  });
   const canSend = !(!active && activeId) && Boolean(draft.trim() || pastedImages.length || pastedDocuments.length);
   const stopMode = isRunning && !canSend;
   const composerBusy = submitting || stopping || goalWorking || pendingPermission !== null || compacting;
@@ -1277,7 +1250,7 @@ export default function DesktopApp() {
     const controller = new AbortController();
     uploadController.current = controller;
     const hasAttachments = pastedImages.length + pastedDocuments.length > 0;
-    setUploadPhase('sending');
+    setUploadPhase(hasAttachments && dshActive ? 'uploading' : 'sending');
     setOptimisticSubmissions((old) => addOptimisticSubmission(old, {
       id: localId, hostId: sendingHost, key: sendingSubmissionKey, text: value,
       submittedText: value, imageCount: pastedImages.length, fileCount: pastedDocuments.length,
@@ -1373,7 +1346,7 @@ export default function DesktopApp() {
           'QUEUE_IMAGES_UNSUPPORTED', 'PATH_HOSTS_UNAVAILABLE',
           'PATH_RESOLVE_UNCONFIRMED', 'PATH_RESOLVE_FAILED',
           'PERMISSION_NOT_ALLOWED', 'MODEL_NOT_AVAILABLE', 'EFFORT_NOT_AVAILABLE', 'RPC_NOT_ALLOWED', 'PROJECT_AGENT_MISMATCH', 'PROJECT_UNAVAILABLE', 'PROJECT_ROOT_UNAVAILABLE',
-          'PLAN_MODEL_UNAVAILABLE', 'IMAGE_REQUEST_REJECTED', 'IMAGE_UPLOAD_OFFSET_MISMATCH',
+          'PLAN_MODEL_UNAVAILABLE', 'IMAGE_REQUEST_REJECTED', 'IMAGE_UPLOAD_OFFSET_MISMATCH', 'ATTACHMENT_CONNECTION_LOST',
         ].includes(error.message));
         if (controller.signal.aborted) {
           setOptimisticSubmissions((old) => old.filter((item) => item.id !== localId));
@@ -2181,7 +2154,7 @@ export default function DesktopApp() {
                 {!connected ? '等待连接目标电脑' : preparingFailed ? '附件上传失败' :
                   '正在上传附件 · ' + (preparingProgress ?? 0) + '%'}
                 {connected && preparingFailed && <button type="button" className="cancel-upload"
-                  onClick={() => setRetryUpload((value) => value + 1)}>重试上传</button>}
+                  onClick={retryUpload}>重试上传</button>}
               </div>}
               {submitting && uploadProgress !== null && <div className="image-upload-progress" role="status">
                 {uploadPhase === 'uploading' ? '正在上传附件 · ' + uploadProgress + '%' : '附件已上传，等待服务器确认'}
