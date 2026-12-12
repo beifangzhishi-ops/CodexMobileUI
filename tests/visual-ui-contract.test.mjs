@@ -225,6 +225,7 @@ test('sidebar completion checkbox stays leftmost without replacing pin actions',
   assert.match(uiStyle, /\.conversation-completion-box\s*\{[^}]*width:\s*17px[^}]*height:\s*17px/s);
   assert.match(uiStyle, /\.conversation-row-wrap \.conversation-row\s*\{[^}]*padding-left:\s*42px[^}]*padding-right:\s*58px/s);
   assert.match(uiStyle, /\.conversation-completion\s*\{\s*width:\s*42px/);
+  assert.doesNotMatch(uiStyle, /\.nested-conversations\s*,\s*\.conversation-completion\s*\{/);
 });
 
 test('new custom permissions are verified without per-turn or start overrides', () => {

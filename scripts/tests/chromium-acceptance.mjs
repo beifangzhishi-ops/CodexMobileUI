@@ -170,6 +170,22 @@ try {
     await screenshot(projectPage, resolve(screenshotDir, 'project-narrow.png'));
   } finally { projectPage.close(); }
 
+  const sidebarPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/sidebar-width.chromium.html`);
+  try {
+    for (const width of [320, 390, 850]) {
+      await sidebarPage.command('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 850 });
+      const layout = await sidebarPage.evaluate(`(() => {
+        const nested = document.querySelector('.nested-conversations');
+        const title = document.querySelector('.conversation-name');
+        const empty = document.querySelector('.empty-project');
+        return { nested: nested.clientWidth, parent: nested.parentElement.clientWidth, title: title.clientWidth, empty: empty.clientHeight };
+      })()`);
+      assert.ok(layout.nested >= layout.parent - 2 && layout.title >= 40 && layout.empty < 50, JSON.stringify({ width, ...layout }));
+    }
+    await sidebarPage.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await screenshot(sidebarPage, resolve(screenshotDir, 'sidebar-width.png'));
+  } finally { sidebarPage.close(); }
+
   const activityPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/subagent-activity.chromium.html`);
   try {
     const status = () => activityPage.evaluate(`document.querySelector('.subagent-lifecycle')?.textContent ?? ''`);
