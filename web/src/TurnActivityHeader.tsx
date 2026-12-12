@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ChevronRight } from 'lucide-react';
-import { formatThinkingElapsed } from './ThinkingIndicator';
+import { formatThinkingElapsed, useTurnClock } from './ThinkingIndicator';
 import { turnActivityKey, type TurnActivity } from './turnActivity';
 
 export function useTurnActivityExpansion(scope: string) {
@@ -10,17 +10,11 @@ export function useTurnActivityExpansion(scope: string) {
   return { expanded, setExpanded };
 }
 
-export function TurnActivityHeader({ turn, expanded, onToggle, runningSinceMs }: {
-  turn: TurnActivity; expanded: boolean; onToggle: () => void; runningSinceMs?: number | null;
+export function TurnActivityHeader({ turn, expanded, onToggle }: {
+  turn: TurnActivity; expanded: boolean; onToggle: () => void;
 }) {
-  const started = turn.startedAt ?? runningSinceMs;
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (turn.terminal || started == null) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [turn.terminal, started]);
+  const started = turn.startedAt;
+  const now = useTurnClock(!turn.terminal && started != null);
   const end = turn.terminal ? turn.completedAt : now;
   const elapsed = started != null && end != null && end >= started
     ? formatThinkingElapsed(end - started) || '0秒' : '';

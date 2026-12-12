@@ -3,7 +3,7 @@ import { type Conversation, type Host, type HostId, type Message } from './types
 import { fetchHosts } from './hostRegistry';
 import {
   applyNotice, obj, parseGoal, parseModels, parsePermissions, parseProjects, parseQueue,
-  parseSnapshot, parseThreads, parseThreadForkResponse, reconcileObservedReasoning, text, threadPreviewTitle,
+  parseSnapshot, parseThreads, parseThreadForkResponse, reconcileObservedReasoning, text, threadPreviewTitle, unixMs,
 } from './nativeProtocol';
 import type {
   NativeGoal, NativeModel, NativePermission, NativeProject, NativeQueueEntry,
@@ -26,6 +26,7 @@ import {
 import { rememberNewThreadCustomPermission } from './newThreadPermission';
 import { compactionBusy, compactionOutcome, type CompactionJob, type CompactionPhase } from './compaction';
 import { parseNativeApproval, settlesApproval, type NativeApproval } from './approvalState';
+import { resolveRunningSince } from './turnActivity';
 
 type Params = Record<string, unknown>;
 type Frame = { id?: number | string; method?: string; params?: Params; result?: unknown; error?: { message?: string; code?: number }; type?: string };
@@ -276,8 +277,7 @@ export function useLiveCodex() {
         message.kind === 'turnError' && message.turnId === snapshot.activeTurnId);
       const observed = reconcileObservedReasoning(snapshot.messages, item.messages, native);
       const messages = liveError ? [...observed, liveError] : observed;
-      const runningSinceMs = snapshot.activeTurnId && snapshot.activeTurnId === item.activeTurnId
-        ? item.runningSinceMs ?? snapshot.runningSinceMs : snapshot.runningSinceMs;
+      const runningSinceMs = resolveRunningSince(snapshot.activeTurnId, snapshot.runningSinceMs, item, null);
       return { ...item, ...snapshot, messages, runningSinceMs,
         model: text(thread.model) || item.model,
         reasoningEffort: text(thread.reasoningEffort) || item.reasoningEffort,
@@ -577,13 +577,12 @@ export function useLiveCodex() {
           if (frame.method === 'turn/started') {
             const turn = obj(params.turn);
             const turnId = text(turn.id);
-            const now = performance.timeOrigin + performance.now();
-            const startedAt = !startingTurns.current.has(key) && typeof turn.startedAt === 'number'
-              ? Math.min(turn.startedAt * 1000, now) : now;
+            const startedAt = unixMs(turn.startedAt);
+            const observedAt = Date.now();
             setConversations((all) => all.map((c) => c.hostId === hostId && c.id === threadId
               ? { ...c, status: 'running', running: true, syncPending: false,
                 activeTurnId: turnId || c.activeTurnId,
-                runningSinceMs: turnId === c.activeTurnId ? c.runningSinceMs ?? startedAt : startedAt } : c));
+                runningSinceMs: resolveRunningSince(turnId || c.activeTurnId || null, startedAt, c, observedAt) } : c));
           } else if (frame.method === 'turn/completed') {
             const turnId = text(obj(params.turn).id);
             if (turnId) completedTurnIds.current.set(key, turnId);
@@ -980,13 +979,13 @@ export function useLiveCodex() {
     }
     options.onAccepted?.(id, nativeTurnId, running);
     const alreadyCompleted = completedTurnIds.current.get(key) === nativeTurnId;
-    const acknowledgedAt = performance.timeOrigin + performance.now();
+    const acknowledgedAt = Date.now();
+    const nativeStartedAt = running ? undefined : unixMs(obj(response.turn).startedAt);
     setConversations((all) => all.map((item) => item.hostId === hostId && item.id === id ? {
       ...item, status: alreadyCompleted ? 'idle' : 'running',
       running: !alreadyCompleted, syncPending: false,
       activeTurnId: alreadyCompleted ? null : nativeTurnId,
-      runningSinceMs: alreadyCompleted ? null : item.activeTurnId === nativeTurnId
-        ? item.runningSinceMs ?? acknowledgedAt : acknowledgedAt,
+      runningSinceMs: resolveRunningSince(alreadyCompleted ? null : nativeTurnId, nativeStartedAt, item, acknowledgedAt),
       updatedAt: Date.now(),
     } : item));
     // The browser-only optimistic bubble remains visible until the native

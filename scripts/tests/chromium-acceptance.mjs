@@ -379,6 +379,28 @@ try {
     assert.ok(await pluginsPage.evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'));
   }finally{pluginsPage.close();}
 
+  const timingPage = await page(`http://127.0.0.1:${webPort}/tests/fixtures/turn-timing.chromium.html`);
+  try {
+    await timingPage.command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    const labels = () => timingPage.evaluate(`(() => {
+      const header = document.querySelector('.turn-activity-header')?.textContent ?? '';
+      const thinking = document.querySelector('.thinking-row')?.textContent ?? '';
+      return { header, thinking, elapsed: header.split(' · ').at(-1), bottom: thinking.split(' · ').at(-1)?.split(' ').slice(1).join(' ') };
+    })()`);
+    await waitUntil(async () => { const x = await labels(); return x.elapsed && x.elapsed === x.bottom; }, 'matching live clocks');
+    const initial = await labels();
+    assert.ok(initial.elapsed.startsWith('2'), JSON.stringify(initial));
+    await timingPage.evaluate('window.advanceClock()');
+    await waitUntil(async () => { const x = await labels(); return x.elapsed === x.bottom && x.elapsed !== initial.elapsed; }, 'matching clock after time jump');
+    await screenshot(timingPage, resolve(screenshotDir,'turn-timing-live.png'));
+    await timingPage.evaluate('window.completeTurn()');
+    await waitUntil(async () => { const x = await labels(); return !x.thinking && x.header.includes('2') && x.header.includes('40'); }, 'fixed completed duration');
+    const completed = await labels();
+    await timingPage.evaluate('window.advanceClock()');
+    await new Promise(r=>setTimeout(r,1100));
+    assert.deepEqual(await labels(),completed);
+  } finally { timingPage.close(); }
+
   assert.deepEqual(browserErrors, [], `Chromium runtime errors: ${browserErrors.join('; ')}`);
   console.log(`PASS: real Chromium project pagination and parent/child activity at desktop and 390px; screenshots: ${screenshotDir}`);
 } finally {

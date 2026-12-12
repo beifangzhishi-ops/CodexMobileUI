@@ -389,8 +389,8 @@ export default function DesktopApp() {
   const fileRef = useRef<HTMLInputElement>(null);
   const documentRef = useRef<HTMLInputElement>(null);
   const active = conversations.find((item) => conversationKey(item.hostId, item.id) === activeId) ?? null;
-  const turnActivity = useMemo(() => collectTurnActivity(active?.messages ?? [], active?.running ? active.activeTurnId : null),
-    [active?.messages, active?.running, active?.activeTurnId]);
+  const turnActivity = useMemo(() => collectTurnActivity(active?.messages ?? [], active?.running ? active.activeTurnId : null, active?.runningSinceMs),
+    [active?.messages, active?.running, active?.activeTurnId, active?.runningSinceMs]);
   const turnExpansion = useTurnActivityExpansion(activeId ?? '');
   const subAgentGroups = useMemo(() => groupSubAgentActivity(active?.messages ?? []), [active?.messages]);
   const subAgentRows = useMemo(() => new Map(subAgentGroups.map((group) => [group.childId, group])), [subAgentGroups]);
@@ -2042,8 +2042,7 @@ export default function DesktopApp() {
               const expanded = activity ? turnExpansion.expanded(activity) : true;
               const process = activity?.processSet.has(index);
               const header = activity && (activity.processIndices[0] ?? (activity.terminal ? activity.finalIndices[0] : undefined)) === index ? <TurnActivityHeader turn={activity}
-                expanded={expanded} onToggle={() => turnExpansion.setExpanded(activity, !expanded)}
-                runningSinceMs={active.activeTurnId === activity.id ? active.runningSinceMs : undefined}/> : null;
+                expanded={expanded} onToggle={() => turnExpansion.setExpanded(activity, !expanded)}/> : null;
               const before = <>{optimisticPositions.get(index)?.map(renderOptimisticSubmission)}{header}</>;
               if (process && !expanded) return <Fragment key={message.id}>{before}</Fragment>;
               if (message.activityType === 'subAgentActivity' && message.agentThreadId) {
@@ -2161,7 +2160,7 @@ export default function DesktopApp() {
             })}
             {optimisticPositions.get(active.messages.length)?.map(renderOptimisticSubmission)}
             {dshActive&&<DshChildren host={active.hostId} parent={active.id} catalog={live.dsh.projections[conversationKey(active.hostId,active.id)]?.subagentCatalog} online={currentStatus==='online'} request={live.dsh.request} subscribe={live.dsh.subscribeChild} onCollapse={resumeToLatest}/>}
-            {isRunning && <ThinkingIndicator key={active.activeTurnId} startedAt={active.runningSinceMs}/>}
+            {isRunning && <ThinkingIndicator key={active.activeTurnId} startedAt={turnActivity.get(active.activeTurnId ?? '')?.startedAt ?? active.runningSinceMs}/>}
             </div></div>
             {showJump && <button className="jump-to-latest" type="button"
               title="跳转到最新消息" aria-label="跳转到最新消息" onClick={jumpToLatest}>

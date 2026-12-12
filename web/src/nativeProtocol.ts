@@ -5,7 +5,7 @@ export const obj = (value: unknown): Obj => value && typeof value === 'object' &
 export const text = (value: unknown): string => typeof value === 'string' ? value : '';
 const clip = (value: string, limit = 20_000) => value.length > limit ? value.slice(0, limit) + '\n…' : value;
 const jsonText = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '';
-const unixMs = (timestamp: unknown) => typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0 ? timestamp * (timestamp < 1e12 ? 1000 : 1) : undefined;
+export const unixMs = (timestamp: unknown) => typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0 ? timestamp * (timestamp < 1e12 ? 1000 : 1) : undefined;
 const toolTypes = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabToolCall', 'collabAgentToolCall', 'subAgentActivity', 'webSearch', 'imageView', 'functionCallOutput', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode']);
 
 export type ProjectAgent = 'codex' | 'dsh';

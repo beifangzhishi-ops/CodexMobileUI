@@ -11,10 +11,17 @@ export type TurnActivity = {
   processSet: Set<number>;
 };
 
+/** Native start wins; observed wall time is only a fallback for the same turn. */
+export function resolveRunningSince(turnId: string | null, nativeStartedAt: number | null | undefined,
+  previous: { activeTurnId?: string | null; runningSinceMs?: number | null }, observedAt: number | null): number | null {
+  if (!turnId) return null;
+  return nativeStartedAt ?? (previous.activeTurnId === turnId ? previous.runningSinceMs ?? observedAt : observedAt);
+}
+
 const terminalStatuses = new Set(['completed', 'interrupted', 'failed', 'cancelled']);
 
 /** Project native turns into display-only activity and answer rows. Never mutate history. */
-export function collectTurnActivity(messages: readonly Message[], activeTurnId?: string | null): Map<string, TurnActivity> {
+export function collectTurnActivity(messages: readonly Message[], activeTurnId?: string | null, runningSinceMs?: number | null): Map<string, TurnActivity> {
   const turns = new Map<string, TurnActivity>();
   const answers = new Map<string, number[]>();
   messages.forEach((message, index) => {
@@ -38,6 +45,7 @@ export function collectTurnActivity(messages: readonly Message[], activeTurnId?:
     turns.set(id, turn);
   });
   for (const turn of turns.values()) {
+    if (turn.id === activeTurnId && runningSinceMs != null) turn.startedAt = runningSinceMs;
     const rows = answers.get(turn.id) ?? [];
     const explicit = rows.filter((index) => messages[index].phase === 'final_answer');
     // While streaming, phase-less answer chunks may still become the final reply.
