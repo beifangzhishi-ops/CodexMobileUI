@@ -1561,7 +1561,7 @@ export default function DesktopApp() {
     const completed = completedThreadIds.includes(key);
     const editingHere = inlineRename?.hostId === item.hostId &&
       inlineRename.threadId === item.id && inlineRename.location === location;
-    return <div key={key} className={'conversation-row-wrap context-press-target' + (nested ? ' nested' : '')}
+    return <div key={key} className={'conversation-row-wrap context-press-target' + (nested ? ' nested' : '') + (item.archived ? ' is-archived' : '')}
       data-context-kind="thread" data-context-host={item.hostId} data-context-id={item.id}>
       <button className={'conversation-completion' + (completed ? ' is-completed' : '')}
         type="button" role="checkbox" aria-checked={completed}
@@ -1614,9 +1614,9 @@ export default function DesktopApp() {
         <button className={'row-pin' + (pinned ? ' is-pinned' : '')} title={pinned ? '取消置顶对话' : '置顶对话'}
           aria-label={(pinned ? '取消置顶 ' : '置顶 ') + item.title}
           onClick={() => { void changePin({ type: 'thread', hostId: item.hostId, id: item.id }, !pinned); }}><Pin size={14}/></button>
-        <button className="row-archive" title={item.archived ? '取消归档对话' : '归档对话'}
-          aria-label={(item.archived ? '取消归档 ' : '归档 ') + item.title}
-          disabled={contextBusy || editingThread} onClick={() => { void modifyThread(item, 'archive'); }}><Archive size={14}/></button>
+        {!item.archived && <button className="row-archive" title="归档对话"
+          aria-label={'归档 ' + item.title}
+          disabled={contextBusy || editingThread} onClick={() => { void modifyThread(item, 'archive'); }}><Archive size={14}/></button>}
       </div>
     </div>;
   }
