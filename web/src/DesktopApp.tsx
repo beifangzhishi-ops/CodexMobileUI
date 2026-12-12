@@ -28,6 +28,7 @@ import { useLiveAgents } from './useLiveAgents';
 import { isDshSession, type AgentBackend } from './dshProtocol';
 import { DshChildren } from './DshChildren';
 import { DshQuestionPanel, type DshAnswer } from './DshQuestionPanel';
+import { ApprovalStack } from './ApprovalCard';
 import { useThreadSearch } from './useThreadSearch';
 import { MessageImage } from './MessageImage';
 import { ImageZoomSurface } from './ImageZoomSurface';
@@ -398,7 +399,6 @@ export default function DesktopApp() {
   const currentHost = active?.hostId ?? newHost;
   const currentBackend = active ? (isDshSession(active.id) ? 'dsh' : 'codex') : newBackend;
   const dshActive = currentBackend === 'dsh';
-  const [openedQuestion,setOpenedQuestion]=useState<string|null>(null);
   const liveQuestions=Object.entries(live.dsh.questions).map(([key,q])=>({...q,key}));
   const continuedQuestions=Object.entries(live.dsh.projections).flatMap(([key,v])=>{
     const split=key.indexOf(':'),hostId=key.slice(0,split),sessionId=key.slice(split+1);
@@ -408,7 +408,21 @@ export default function DesktopApp() {
     return (Array.isArray(active)?active:[]).map(obj).filter(q=>q.state==='continued'&&typeof q.callId==='string'&&Array.isArray(q.questions)&&!queued.some(m=>m.callId===q.callId)&&!liveQuestions.some(l=>l.hostId===hostId&&l.sessionId===sessionId&&l.callId===q.callId)).map(q=>({key:key+':'+q.callId,hostId,sessionId,eventId:undefined,callId:String(q.callId),questions:q.questions as unknown[]}));
   });
   const dshQuestions=[...liveQuestions,...continuedQuestions];
-  const openedDshQuestion=dshQuestions.find(q=>q.key===openedQuestion);
+  const activeApprovals = active ? live.approvals.filter(a =>
+    a.source === currentBackend && a.hostId === active.hostId && a.threadId === active.id) : [];
+  const activeDshQuestions = active && dshActive ? dshQuestions.filter(q =>
+    q.hostId === active.hostId && q.sessionId === active.id) : [];
+  const waitingThreads = new Set([
+    ...live.approvals.filter(a => !a.submitted).map(a => conversationKey(a.hostId, a.threadId)),
+    ...dshQuestions.map(q => conversationKey(q.hostId, q.sessionId)),
+  ]);
+  const waitingSideParents = new Set<string>();
+  if (waitingThreads.size) for (const thread of conversations) {
+    if (thread.attachedToThreadId && waitingThreads.has(conversationKey(thread.hostId, thread.id))) {
+      waitingSideParents.add(conversationKey(thread.hostId, thread.attachedToThreadId));
+    }
+  }
+  const sideWaiting = !!activeId && waitingSideParents.has(activeId);
   const displayPlan = dshActive && active ? obj(live.dsh.projections[conversationKey(active.hostId,active.id)]?.plan).active === true : plan;
   function togglePlan(){if(dshActive&&active){void live.dsh.request(active.hostId,'plan',{sessionId:active.id,active:!displayPlan}).catch(()=>setNotice('DSH plan change not confirmed'));}else setPlan(v=>!v);}
   const currentStatus = dshActive ? live.dsh.status[currentHost] ?? 'connecting' : live.status[currentHost];
@@ -1541,6 +1555,8 @@ export default function DesktopApp() {
   }
   function conversationRow(item: SidebarConversation, nested = false, location: RenameLocation = 'recent') {
     const key = conversationKey(item.hostId, item.id);
+    const waitingLabel = waitingThreads.has(key) ? '等待你的审批或回答'
+      : waitingSideParents.has(key) ? '旁路对话等待你的审批或回答' : '';
     const pinned = pinnedIds.includes(key);
     const completed = completedThreadIds.includes(key);
     const editingHere = inlineRename?.hostId === item.hostId &&
@@ -1588,7 +1604,11 @@ export default function DesktopApp() {
         <span className="conversation-name" onDoubleClick={(event) => {
           event.preventDefault(); event.stopPropagation(); beginInlineRename(item, location);
         }}>{item.title}</span>
-        <span className="conversation-end"><span className="conversation-host">{item.hostId} · {isDshSession(item.id) ? 'DSH' : 'Codex'}</span><StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} /></span>
+        <span className="conversation-end">
+          {waitingLabel && <span className="approval-row-mark" role="img" title={waitingLabel} aria-label={waitingLabel}><ShieldCheck size={14}/></span>}
+          <span className="conversation-host">{item.hostId} · {isDshSession(item.id) ? 'DSH' : 'Codex'}</span>
+          <StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} />
+        </span>
       </button>}
       <div className="conversation-row-actions">
         <button className={'row-pin' + (pinned ? ' is-pinned' : '')} title={pinned ? '取消置顶对话' : '置顶对话'}
@@ -1946,9 +1966,9 @@ export default function DesktopApp() {
         <div className="topbar-right">
           <span className="preview-tag"><span className={'preview-dot ' + currentStatus} />{currentStatus === 'online' ? '已连接 ' + currentHost : currentStatus === 'connecting' ? '连接中' : '未连接 ' + currentHost}</span>
           {view === 'chat' && active && !dshActive && !active.attachedToThreadId && <button type="button" className="top-icon side-chat-trigger"
-            title="旁路对话" aria-label="旁路对话" aria-expanded={sidePanelOpen}
+            title={sideWaiting ? '旁路对话等待你的审批或回答' : '旁路对话'} aria-label="旁路对话" aria-expanded={sidePanelOpen}
             onMouseDown={(e) => { if (window.getSelection()?.toString().trim()) e.preventDefault(); }}
-            onClick={openSideChat}><PanelRightOpen size={20}/></button>}
+            onClick={openSideChat}><PanelRightOpen size={20}/>{sideWaiting && <span className="side-approval-dot" role="img" aria-label="等待你的审批或回答"/>}</button>}
           {view === 'chat' && <button data-popup-trigger className="top-icon top-more" aria-label="对话菜单" title="对话菜单" onClick={() => setPopup(popup === 'options' ? null : 'options')}><Ellipsis size={22}/></button>}
           {popup === 'options' && <div className="popover options-popover">
             <span className="popover-heading">当前会话</span>
@@ -2192,6 +2212,12 @@ export default function DesktopApp() {
                 <button className="goal-save" disabled={goalWorking} onClick={saveGoal}>{goalWorking ? '保存中…' : '保存目标'}</button>
               </div>
             </div>}
+            {active && (activeApprovals.length > 0 || activeDshQuestions.length > 0) &&
+              <ApprovalStack requests={activeApprovals} messages={active.messages} reply={live.replyApproval}>
+                {activeDshQuestions.map(q => <DshQuestionPanel key={q.key} hostId={q.hostId} questions={q.questions}
+                  answer={(answers: DshAnswer[]) => q.eventId ? live.dsh.answerQuestion(q.hostId, q.eventId, answers)
+                    : live.dsh.request(q.hostId, 'questionContinue', { sessionId: q.sessionId, callId: q.callId, answers })}/>)}
+              </ApprovalStack>}
             <div className="composer-box">
               {mentionOpen && activeMention && <div className="mention-popover" role="listbox"
                 aria-label="Skills、Apps 和 Plugins">
@@ -2581,21 +2607,6 @@ export default function DesktopApp() {
           <button type="submit" disabled={contextBusy}>保存</button></div>
       </form>
     </div>}
-    {dshQuestions.length>0&&<div className="dsh-question-launchers">{dshQuestions.map(q=><button key={q.key} type="button" onClick={()=>setOpenedQuestion(q.key)}>DSH ? {q.hostId} ? {conversations.find(c=>c.hostId===q.hostId&&c.id===q.sessionId)?.title??'Agent'} ? 待回答</button>)}</div>}
-    {openedDshQuestion&&!live.approval&&<DshQuestionPanel key={openedDshQuestion.key} questions={openedDshQuestion.questions} answer={(answers:DshAnswer[])=>openedDshQuestion.eventId?live.dsh.answerQuestion(openedDshQuestion.hostId,openedDshQuestion.eventId,answers):live.dsh.request(openedDshQuestion.hostId,'questionContinue',{sessionId:openedDshQuestion.sessionId,callId:openedDshQuestion.callId,answers})} onClose={()=>setOpenedQuestion(null)}/>}
-    {live.approval && <div className="approval-overlay"><div className="approval-dialog">
-      <ShieldCheck size={24}/><h2>Codex 请求人工审批</h2>
-      <p>电脑：{live.approval.hostId}</p><p>操作：{live.approval.method}</p>
-      <pre className="approval-details">{live.approval.detail}</pre>
-      <p>请核对操作详情再批准。若详情不足，请拒绝并在电脑端查看。</p>
-      <div className="approval-actions">
-        <button onClick={() => { try { live.replyApproval('decline'); } catch { setNotice('审批连接已断开，请刷新'); } }}>拒绝</button>
-        <button disabled={live.approval.detail === '本次请求没有提供可核对的操作详情'} onClick={() => {
-          if (!window.confirm('确认允许这台电脑执行上方操作？')) return;
-          try { live.replyApproval('accept'); } catch { setNotice('审批连接已断开，请刷新'); }
-        }}>批准本次操作</button>
-      </div>
-    </div></div>}
 
     {publicationTarget && <PublicationPreview target={publicationTarget}
       mobileViewer={viewerDevice === MOBILE_VIEWER}

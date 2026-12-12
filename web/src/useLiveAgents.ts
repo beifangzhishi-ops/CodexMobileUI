@@ -4,6 +4,7 @@ import { useDshAgent } from './useDshAgent';
 import { isDshSession } from './dshProtocol';
 import type { HostId } from './types';
 import { obj } from './nativeProtocol';
+import type { Approval } from './approvalState';
 
 export function useLiveAgents(){
   const codex=useLiveCodex();
@@ -21,10 +22,10 @@ export function useLiveAgents(){
       return codex.request(host,method,params,timeout);
     },[native,codex.request]);
   const readImage=useCallback((...args:Parameters<typeof codex.readImage>)=>isDshSession(args[1])?dsh.readImage(args[0],args[1],args[2]):codex.readImage(...args),[dsh.readImage,codex.readImage]);
-  const approval=codex.approval??(dsh.approval?{...dsh.approval,id:0}:null);
+  const approvals=[...codex.approvals,...dsh.approvals];
   return {...codex,dsh,enableDsh:()=>{setEnabled(true);try{localStorage.setItem('mobileui:dsh-enabled','1');}catch{}},
     conversations:[...codex.conversations,...dsh.conversations],
-    approval,
+    approvals,
     contextUsages:{...codex.contextUsages,...dsh.contextUsages},queues:{...codex.queues,...dsh.queues},goals:{...codex.goals,...dsh.goals},threadPermissions:{...codex.threadPermissions,...dsh.threadPermissions},compactions:{...codex.compactions,...dsh.compactions},
     compactThread:(host:HostId,id:string)=>isDshSession(id)?dsh.compactThread(host,id):codex.compactThread(host,id),
     recheckCompaction:async(host:HostId,id:string)=>{if(isDshSession(id)){await dsh.select(host,id);return;}return codex.recheckCompaction(host,id);},
@@ -56,6 +57,7 @@ export function useLiveAgents(){
       if(typeof result.sessionId!=='string')throw Error('DSH_FORK_UNCONFIRMED');
       await dsh.refresh(host);await dsh.select(host,result.sessionId);return result.sessionId;
     },
-    replyApproval:(decision:'accept'|'decline')=>codex.approval?codex.replyApproval(decision):dsh.replyApproval(decision),
+    replyApproval: (approval: Approval, result: Record<string,unknown>) => approval.source === 'codex'
+      ? codex.replyApproval(approval, result) : dsh.replyApproval(approval, result),
   };
 }

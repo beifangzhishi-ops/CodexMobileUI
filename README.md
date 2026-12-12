@@ -19,6 +19,7 @@ native-client and quota-protection limitations.
 
 - Multi-host connection through a private Tailscale network, with native Codex conversations and project management.
 - Streaming messages, tool activity, model selection, permissions, approvals, goals, side chats and context compaction.
+- Codex and DSH approvals and questions appear above the input in the conversation that requested them. Collapse a card to read earlier messages and reopen it to finish answering. The sidebar and side-chat tabs mark conversations that need a response. The main action favors a one-time grant. The arrow opens additional scopes offered for that request.
 - Completed turns collapse their intermediate activity under a native elapsed-time summary, leaving the final reply visible; the same expandable view is used in main and side chats.
 - File and image attachments, private file previews, inline Visualize components, notifications and quota indicators.
 - Scheduled task edits are saved to a persistent local synchronization queue; model-free reminder management uses independent authenticated Gateway HTTP instead of waiting for Codex connectivity. See [scheduled tasks](docs/automations.md).

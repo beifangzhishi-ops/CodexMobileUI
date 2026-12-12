@@ -54,6 +54,36 @@ test('DSH adapter uses explicit original API envelopes and refuses receipts not 
     content:[{type:'file',receiptId:'unknown'}] }), /DSH_FILE_RECEIPT_INVALID/);
 });
 
+test('DSH approval is scoped to its event and cannot be answered twice during dispatch', async () => {
+  const frames = [], calls = [];
+  let event;
+  const peer = {
+    stream(method, _params, publish) {
+      if (method === '$events') { event = publish; publish({ type: 'ready', clientId: 'client' }); }
+      return () => {};
+    },
+    async call(method, params) { calls.push({ method, params }); },
+    close() {},
+  };
+  const adapter = new DshAgentConnection(peer, { send: frame => frames.push(frame), home: 'unused' });
+  await adapter.start();
+  const request = { type: 'waterfall', event: 'approval/request', eventId: 'a', agentId: 'session-1',
+    request: { toolName: 'test', reason: 'example' } };
+  event(request);
+  event({ ...request, eventId: 'b', agentId: 'session-2' });
+  assert.deepEqual(frames.map(f => [f.eventId, f.sessionId]), [['a', 'session-1'], ['b', 'session-2']]);
+  const answer = () => adapter.dispatch('approval', { eventId: 'a', decision: 'allowed-once' });
+  const first = answer();
+  await assert.rejects(answer(), /DSH_APPROVAL_UNKNOWN/);
+  await first;
+  event({ type: 'cancel', eventId: 'b' });
+  await assert.rejects(adapter.dispatch('approval', { eventId: 'b', decision: 'rejected' }), /DSH_APPROVAL_UNKNOWN/);
+  assert.deepEqual(calls, [{ method: '$events/result', params: {
+    clientId: 'client', eventId: 'a', outcome: { kind: 'result', value: 'allowed-once' },
+  } }]);
+  adapter.close();
+});
+
 test('DSH global rules use a fixed file and reject a stale revision', async () => {
   const home = await mkdtemp(join(tmpdir(), 'mobileui-dsh-rules-'));
   try {

@@ -116,6 +116,7 @@ export class DshAgentConnection {
   #eventCancel = null;
   #controlCancel = null;
   #questionClaims = new Map();
+  #answering = new Set();
   constructor(peer, { send, resolveProject, home, hostId, publishVerified }) {
     this.peer = peer; this.send = send; this.resolveProject = resolveProject; this.home = home; this.hostId=hostId;this.publishVerified=publishVerified;
   }
@@ -130,6 +131,7 @@ export class DshAgentConnection {
           return;
         }
         if (event.type === 'waterfall') {
+          if (this.#pending.has(event.eventId)) return;
           if (event.event === 'approval/request' && this.#pending.size < 64) {
             this.#pending.set(event.eventId, event);
             this.send({ type: 'approval', eventId: event.eventId, sessionId: event.agentId,
@@ -171,6 +173,19 @@ export class DshAgentConnection {
   }
   #answer(eventId, outcome) {
     return this.peer.call('$events/result', { clientId: this.#eventClient, eventId, outcome });
+  }
+  async #answerPending(event, value) {
+    const { eventId } = event;
+    this.#answering.add(event);
+    try {
+      await this.#answer(eventId, { kind: 'result', value });
+      if (this.#pending.get(eventId) !== event) return;
+      this.#pending.delete(eventId);
+      this.#questionClaims.get(eventId)?.();
+      this.#questionClaims.delete(eventId);
+    } finally {
+      this.#answering.delete(event);
+    }
   }
   async #childAddress(p) {
     const baseline=await this.peer.call('session/projections',session(p.sessionId));
@@ -297,16 +312,16 @@ export class DshAgentConnection {
           : peer.call('goals/' + p.action, { agentId, ref });
       }
       case 'approval': {
-        if (this.#pending.get(p.eventId)?.event!=='approval/request') throw Error('DSH_APPROVAL_UNKNOWN');
-        await this.#answer(p.eventId, { kind: 'result', value: p.decision });
-        this.#pending.delete(p.eventId);
+        const event = this.#pending.get(p.eventId);
+        if (event?.event !== 'approval/request' || this.#answering.has(event)) throw Error('DSH_APPROVAL_UNKNOWN');
+        await this.#answerPending(event, p.decision);
         return {};
       }
       case 'questionAnswer': {
         const pending=this.#pending.get(p.eventId);
-        if(pending?.event!=='user-questions/request'||!validQuestionAnswer(pending.request.questions,p.answers))throw Error('DSH_QUESTION_UNKNOWN');
-        await this.#answer(p.eventId,{kind:'result',value:{answers:p.answers}});
-        this.#pending.delete(p.eventId);this.#questionClaims.get(p.eventId)?.();this.#questionClaims.delete(p.eventId);
+        if (pending?.event !== 'user-questions/request' || this.#answering.has(pending) ||
+            !validQuestionAnswer(pending.request.questions, p.answers)) throw Error('DSH_QUESTION_UNKNOWN');
+        await this.#answerPending(pending, { answers: p.answers });
         return {};
       }
       case 'questionContinue': {

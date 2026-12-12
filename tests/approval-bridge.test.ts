@@ -59,6 +59,23 @@ test('malformed or unsolicited responses are rejected without affecting a real r
   assert.equal(bridge.consumeMobileReply(reply(52, 'decline'), false), 'allowed');
 });
 
+test('approval lifetime follows the owning thread and a colliding request cannot take its place', () => {
+  const bridge = new ApprovalBridge();
+  const notice = (method: string, threadId: string, requestId: number) =>
+    bridge.observeNativeFrame(JSON.stringify({ method, params: { threadId, requestId } }));
+  bridge.observeNativeFrame(native(60));
+  notice('serverRequest/resolved', 'other', 60);
+  assert.equal(bridge.consumeMobileReply(reply(60, 'accept'), false), 'allowed');
+  for (const method of ['thread/closed', 'thread/deleted']) {
+    bridge.observeNativeFrame(native(61));
+    notice(method, 'thread-1', 61);
+    assert.equal(bridge.consumeMobileReply(reply(61, 'accept'), false), 'rejected');
+  }
+  bridge.observeNativeFrame(native(62, ['decline']));
+  assert.equal(bridge.observeNativeFrame(native(62).replace('thread-1', 'other')), false);
+  assert.equal(bridge.consumeMobileReply(reply(62, 'accept'), false), 'rejected');
+});
+
 test('extra-permission approval grants only the native requested scope, or denies all', () => {
   const bridge = new ApprovalBridge();
   const permissionRequest = (id: number) => JSON.stringify({
@@ -111,6 +128,21 @@ test('MCP form accepts only explicitly requested typed values', () => {
   assert.equal(bridge.consumeMobileReply(reply({ choice: 'yes', count: 2 }), false), 'allowed');
 });
 
+test('MCP form validation respects own properties, enum types and bounds together', () => {
+  const bridge = new ApprovalBridge();
+  const schema = { type: 'object', properties: {
+    constructor: { type: 'string' }, count: { type: 'integer', minimum: 1, enum: [0, 1, 2] },
+  }, required: ['constructor'] };
+  bridge.observeNativeFrame(JSON.stringify({ id: 40, method: 'mcpServer/elicitation/request',
+    params: { threadId: 't', serverName: 'tools', mode: 'form', requestedSchema: schema } }));
+  const send = (content: unknown) => bridge.consumeMobileReply(JSON.stringify({
+    id: 40, result: { action: 'accept', content },
+  }), false);
+  assert.equal(send({}), 'rejected');
+  assert.equal(send({ constructor: 'yes', count: 0 }), 'rejected');
+  assert.equal(send({ constructor: 'yes', count: 1 }), 'allowed');
+});
+
 test('native requestUserInput accepts only answers to the outstanding tool questions', () => {
   const bridge = new ApprovalBridge();
   const id = 1000000005;
@@ -124,4 +156,28 @@ test('native requestUserInput accepts only answers to the outstanding tool quest
   assert.equal(bridge.consumeMobileReply(reply({ other: { answers: ['Yes'] } }), false), 'rejected');
   assert.equal(bridge.consumeMobileReply(reply({ choice: { answers: ['Yes'] } }), false), 'allowed');
   assert.equal(bridge.consumeMobileReply(reply({ choice: { answers: ['No'] } }), false), 'rejected');
+});
+
+test('Desktop MCP approval envelope and explicitly offered persistence are validated', () => {
+  const bridge = new ApprovalBridge();
+  const params = { threadId:'t', turnId:'turn', serverName:'codex_apps', mode:'form',
+    message:'Allow tool call?', requestedSchema:{type:'object',properties:{}},
+    _meta:{codex_approval_kind:'mcp_tool_call',connector_id:'ccm',tool_name:'conversation',
+      tool_params:{action:'import'},persist:['session']} };
+  const observe = (id: string, p: unknown = params) => bridge.observeNativeFrame(JSON.stringify({id,method:'mcpServer/elicitation/request',params:p}));
+  const send = (id: string, result: unknown) => bridge.consumeMobileReply(JSON.stringify({id,result}),false);
+  observe('mcp-a'); observe('mcp-b');
+  assert.equal(send('mcp-a',{action:'accept',content:{},_meta:{persist:'always'}}),'rejected');
+  assert.equal(send('mcp-a',{action:'accept',content:{},_meta:{persist:'session',arbitrary:true}}),'rejected');
+  assert.equal(send('mcp-a',{action:'accept',content:{},_meta:{persist:'session'}}),'allowed');
+  assert.equal(send('mcp-b',{action:'decline',content:null,_meta:null}),'allowed');
+  observe('mcp-c',{...params,_meta:{...params._meta,riskLevel:'high'}});
+  assert.equal(send('mcp-c',{action:'accept',content:{},_meta:{persist:'session'}}),'rejected');
+  assert.equal(send('mcp-c',{action:'accept',content:{},_meta:null}),'allowed');
+  observe('mcp-d',{...params,mode:'openai/userVerification'});
+  assert.equal(send('mcp-d',{action:'accept',content:{},_meta:null}),'rejected');
+  assert.equal(send('mcp-d',{action:'cancel',content:null,_meta:null}),'allowed');
+  observe('mcp-e',{...params,turnId:null});
+  bridge.observeNativeFrame(JSON.stringify({method:'turn/completed',params:{threadId:'t',turn:{id:'turn'}}}));
+  assert.equal(send('mcp-e',{action:'accept',content:{},_meta:null}),'rejected');
 });

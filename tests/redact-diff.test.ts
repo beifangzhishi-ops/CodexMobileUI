@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { redactNativeDiffFrame } from '../gateway/redactDiff';
 
+test('file approvals retain affected paths without exposing patch content', () => {
+  const original = JSON.stringify({ id: 3, method: 'item/fileChange/requestApproval',
+    params: { threadId: 't', changes: [{ path: 'readme.md', kind: 'update', diff: 'private patch' }] } });
+  assert.deepEqual(JSON.parse(redactNativeDiffFrame(original)).params.changes, [{ path: 'readme.md', kind: 'update' }]);
+});
+
 test('native fileChange strips diff from live activity notices', () => {
   const original = JSON.stringify({ method: 'item/completed', params: { item: {
     type: 'fileChange', changes: [{ path: 'README.md', kind: 'update', diff: '-secret\n+other' }],

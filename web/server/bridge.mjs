@@ -41,6 +41,10 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 process.chdir(mode === 'coordinator' ? resolve(scriptDir, '../..') : resolve(scriptDir, '..'));
 const { WebTitleService } =
   await import(pathToFileURL(resolve('dist/gateway/webTitleService.js')).href);
+const { ApprovalBridge } =
+  await import(pathToFileURL(resolve('dist/gateway/approvalBridge.js')).href);
+const { redactNativeDiffFrame } =
+  await import(pathToFileURL(resolve('dist/gateway/redactDiff.js')).href);
 const { QuotaGuardSettingStore, quotaGuardFileAdmission } =
   await import(pathToFileURL(resolve('dist/gateway/quotaGuardState.js')).href);
 const { buildQuotaGuardState, isQuotaGuardThreshold, parseQuotaGuardRuntime, quotaGuardGuardedMethod } =
@@ -1102,7 +1106,7 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
   const relayHostId = remotePeer ? null : targetHostId;
   const upstream = new WebSocket(upstreamUrl, { headers, perMessageDeflate: false, handshakeTimeout: 10000, maxPayload: 16 * 1024 * 1024 });
   let upstreamReady = false;
-  const pendingApprovals = new Set();
+  const approvalBridge = new ApprovalBridge();
   const pendingInternal = new Map();
   // Once a parent snapshot proves this native child attachment, retain that
   // bounded proof for this browser connection so live child polling does not
@@ -1242,9 +1246,9 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
         .catch(() => undefined);
     }
     if (remotePeer && msg.type === 'ready') upstreamReady = true;
-    if (Number.isSafeInteger(msg.id) && typeof msg.method === 'string' &&
-      ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(msg.method)) {
-      pendingApprovals.add(msg.id);
+    if (!approvalBridge.observeNativeFrame(msg)) {
+      browser.close(1011, 'ambiguous native approval');
+      return;
     }
     if (typeof msg.id === 'number' && !msg.method && pendingInternal.has(msg.id)) {
       const pending = pendingInternal.get(msg.id);
@@ -1262,18 +1266,21 @@ function attachRelay(browser, upstreamUrl, headers = {}, targetHostId = localHos
         createdHere.delete(pending.threadId);
       }
     }
-    safeSend(data);
+    safeSend(redactNativeDiffFrame(data.toString()));
   });
   browser.on('message', (data, binary) => {
     if (binary || data.length > 384 * 1024) { browser.close(1008); return; }
     let msg;
     try { msg = JSON.parse(data.toString()); } catch { browser.close(1008); return; }
-    if (Number.isSafeInteger(msg?.id) && pendingApprovals.has(msg.id) &&
-      Object.keys(msg).every((key) => ['id', 'result'].includes(key)) &&
-      ['accept', 'decline'].includes(msg.result?.decision) &&
-      Object.keys(msg.result).length === 1) {
-      pendingApprovals.delete(msg.id);
-      if (upstreamReady) upstream.send(data.toString(), { binary: false });
+    const approvalReply = msg && (Object.hasOwn(msg, 'result') || Object.hasOwn(msg, 'error'))
+      ? approvalBridge.consumeMobileReply(data.toString(), binary) : 'not-reply';
+    if (approvalReply === 'rejected') { browser.close(1008, 'invalid approval response'); return; }
+    if (approvalReply === 'allowed' || typeof approvalReply === 'object') {
+      if (upstreamReady && upstream.readyState === WebSocket.OPEN) {
+        // Only the native-facing relay translates the validated permission decision.
+        upstream.send(remotePeer || approvalReply === 'allowed' ? data.toString() : approvalReply.forwarded,
+          { binary: false }, error => { if (error) browser.close(1011, 'approval transport failed'); });
+      } else browser.close(1011, 'approval upstream unavailable');
       return;
     }
     if (!allowedFrame(msg)) {

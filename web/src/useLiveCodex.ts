@@ -25,11 +25,15 @@ import {
 } from './permissionPreference';
 import { rememberNewThreadCustomPermission } from './newThreadPermission';
 import { compactionBusy, compactionOutcome, type CompactionJob, type CompactionPhase } from './compaction';
+import { parseNativeApproval, settlesApproval, type NativeApproval } from './approvalState';
 
 type Params = Record<string, unknown>;
-type Frame = { id?: number; method?: string; params?: Params; result?: unknown; error?: { message?: string; code?: number }; type?: string };
+type Frame = { id?: number | string; method?: string; params?: Params; result?: unknown; error?: { message?: string; code?: number }; type?: string };
 type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: number };
-type Client = { socket: WebSocket; pending: Map<number, Pending>; seq: number; ready: boolean };
+type Client = {
+  socket: WebSocket; pending: Map<number, Pending>; seq: number; ready: boolean;
+  approvals: Map<string, NativeApproval>;
+};
 type HostStatus = 'connecting' | 'online' | 'offline';
 export type PermissionMode = 'default' | 'auto-review' | 'read-only' | 'full-access' | 'custom';
 export type FollowUpMode = 'steer' | 'queue';
@@ -53,7 +57,6 @@ export type SendOptions = {
   onCreated?: (id: string) => void;
   onAccepted?: (threadId: string, turnId: string, steered: boolean) => void;
 };
-export type Approval = { hostId: HostId; id: number; method: string; detail: string };
 const permissionParams = (mode: PermissionMode | undefined): Params =>
   mode === 'default' ? { permissions: ':workspace', approvalsReviewer: 'user' } :
   mode === 'auto-review' ? { permissions: ':workspace', approvalsReviewer: 'auto_review' } :
@@ -103,7 +106,7 @@ export function useLiveCodex() {
     setCompactions((all) => ({ ...all, [key]: phase }));
   }, []);
   const waitingForModelTurn = useRef(new Set<string>());
-  const [approval, setApproval] = useState<Approval | null>(null);
+  const [approvals, setApprovals] = useState<NativeApproval[]>([]);
   const clients = useRef(new Map<HostId, Client>());
   const active = useRef<{ hostId: HostId; threadId: string } | null>(null);
   // Keep an explicitly chosen config-based mode across in-page navigation,
@@ -471,6 +474,7 @@ export function useLiveCodex() {
 
   useEffect(() => {
     alive.current = true;
+    setApprovals([]);
     const retryTimers: number[] = [];
     const sockets = new Set<WebSocket>();
     function connect(hostId: HostId, attempt = 0) {
@@ -479,7 +483,7 @@ export function useLiveCodex() {
       const socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') +
         location.host + '/api/connect?host=' + hostId);
       sockets.add(socket);
-      const client: Client = { socket, pending: new Map(), seq: 0, ready: false };
+      const client: Client = { socket, pending: new Map(), approvals: new Map(), seq: 0, ready: false };
       clients.current.set(hostId, client);
       socket.onmessage = (ev) => {
         if (!alive.current || clients.current.get(hostId) !== client) return;
@@ -520,15 +524,18 @@ export function useLiveCodex() {
           const state = parseQuotaGuardSharedState(obj(params.state));
           if (state) setQuotaGuard(state);
         }
-        if (typeof frame.id === 'number') {
-          // Only allow responding to an actual pending approval request.
-          const allowed = ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(frame.method);
-          if (!allowed) return;
-          const command = text(params.command) || text(obj(params.item).command);
-          const reason = text(params.reason) || text(params.description);
-          setApproval({ hostId, id: frame.id, method: frame.method,
-            detail: [command, reason].filter(Boolean).join('\n\n') || '本次请求没有提供可核对的操作详情' });
+        if (frame.id !== undefined) {
+          const approval = parseNativeApproval(hostId, frame);
+          if (approval && !client.approvals.has(approval.key)) {
+            client.approvals.set(approval.key, approval);
+            setApprovals(all => [...all, approval]);
+          }
           return;
+        }
+        for (const [key, approval] of client.approvals) {
+          if (!settlesApproval(approval, hostId, frame.method, params)) continue;
+          client.approvals.delete(key);
+          setApprovals(all => all.filter(a => a !== approval));
         }
         const threadId = text(params.threadId) || text(obj(params.thread).id);
         if (threadId) {
@@ -631,7 +638,8 @@ export function useLiveCodex() {
           if (key.startsWith(hostId + ':') && compactionBusy(job.phase)) setCompactionPhase(key, 'unknown');
         setConversations((all) => all.map((item) => item.hostId === hostId && item.running
           ? { ...item, syncPending: true } : item));
-        if (active.current?.hostId === hostId) setApproval(null);
+        setApprovals(all => all.filter(a => a.hostId !== hostId));
+        client.approvals.clear();
         for (const entry of client.pending.values()) { clearTimeout(entry.timer); entry.reject(Error('REQUEST_UNCONFIRMED')); }
         client.pending.clear();
         const delay = Math.min(20_000, 1200 * 2 ** Math.min(attempt, 4));
@@ -1055,18 +1063,23 @@ export function useLiveCodex() {
     await request(hostId, 'thread/queue/delete', { threadId, queuedSubmissionId: id });
     await refreshQueue(hostId, threadId);
   }, [request, refreshQueue]);
-  const replyApproval = useCallback((decision: 'accept' | 'decline') => {
-    if (!approval) return;
+  const replyApproval = useCallback(async (approval: NativeApproval, result: Record<string, unknown>) => {
     const client = clients.current.get(approval.hostId);
     if (!client?.ready || client.socket.readyState !== WebSocket.OPEN) throw Error('APPROVAL_CONNECTION_LOST');
-    client.socket.send(JSON.stringify({ id: approval.id, result: { decision } }));
-    setApproval(null);
-  }, [approval]);
+    // Identity also binds a click to the original socket, even if the next connection reuses an ID.
+    if (approval.submitted || client.approvals.get(approval.key) !== approval) throw Error('APPROVAL_NOT_PENDING');
+    const frame = JSON.stringify({ id: approval.id, result });
+    if (frame.length > 65536) throw Error('APPROVAL_TOO_LARGE');
+    client.socket.send(frame);
+    const submitted = { ...approval, submitted: true };
+    client.approvals.set(approval.key, submitted);
+    setApprovals(all => all.map(a => a === approval ? submitted : a));
+  }, []);
 
   return {
     prepareAttachments,
     hosts, status, errors, rateQuota, refreshRateQuota, quotaGuard, refreshQuotaGuard, setQuotaGuardSettings,
-    projects, conversations, agentActivityRevision, reportAgentActivity, subscribeSubAgentNotices, models, permissions, threadPermissions, customPermissionChanged, approval, goals, queues,
+    projects, conversations, agentActivityRevision, reportAgentActivity, subscribeSubAgentNotices, models, permissions, threadPermissions, customPermissionChanged, approvals, goals, queues,
     contextUsages, clearContextUsage, compactions, compactThread, recheckCompaction,
     listSideChats, createSideChat, loadSideChat, readSubAgent, readSubAgentActivity,
     request, select, refresh, forgetDeletedThread, readThread, refreshGoal, refreshQueue, readImage,

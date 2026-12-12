@@ -19,6 +19,10 @@ private 6v HTTPS Coordinator on 4190, which lists registered hosts and
 routes WebSocket traffic to the selected backend. Each host maintains
 its own native sign-in and private runtime directories.
 
+## 审批服务发布检查
+
+Coordinator 和 Web Agent 从同一提交的 `dist/gateway` 和 `dist/shared` 加载审批协议与文件变更过滤器。发布时先核对两台主机的模块和服务脚本版本，再切换 6v 的 `web/dist`。验证本机与远端会话各自能收到并完成一次审批，同时检查取消、断线清理和旁路会话提示。
+
 ## Private assistant file delivery (source)
 
 The Gateway recognizes only explicit local-file Markdown links in a real native

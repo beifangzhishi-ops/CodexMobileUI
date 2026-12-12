@@ -5,10 +5,11 @@ import { obj } from './nativeProtocol';
 import { hasAbsolutePaths } from './pathHosts';
 import { dshConversations, dshModels, dshSnapshot, dshFrame, dshHistory, dshProjectionModel, dshModelSelection, dshContext, dshQueue, dshGoal, type DshJournal } from './dshProtocol';
 import type { PermissionMode, SendOptions } from './useLiveCodex';
+import { approvalKey, type DshApproval } from './approvalState';
 
 type Status = 'connecting' | 'online' | 'offline';
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number };
-type Peer = { ws: WebSocket; ready: boolean; pending: Map<number, Pending> };
+type Peer = { ws: WebSocket; ready: boolean; pending: Map<number, Pending>; approvals: Map<string, DshApproval> };
 const key = (host: string, id: string) => host + ':' + id;
 async function encodeFile(file:File){
   const raw=new Uint8Array(await file.arrayBuffer());let bytes='';
@@ -34,7 +35,7 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
   const [questions,setQuestions]=useState<Record<string,{hostId:HostId;sessionId:string;eventId:string;callId?:string;questions:unknown[]}>>({});
   const childListeners=useRef(new Map<string,(frame:unknown)=>void>());
   const subscribeChild=useCallback((host:HostId,parent:string,child:string,listener:(frame:unknown)=>void)=>{const k=key(host,parent)+':'+child;childListeners.current.set(k,listener);return()=>{if(childListeners.current.get(k)===listener)childListeners.current.delete(k);};},[]);
-  const [approval,setApproval] = useState<{hostId:HostId; eventId:string; method:string; detail:string}|null>(null);
+  const [approvals,setApprovals] = useState<DshApproval[]>([]);
   const request = useCallback((host: HostId, method: string, params: Record<string,unknown> = {}, timeout=30_000):Promise<unknown> => {
     const p=peers.current.get(host);
     if(!p?.ready||p.ws.readyState!==WebSocket.OPEN) return Promise.reject(Error('DSH_OFFLINE'));
@@ -95,6 +96,8 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
   },[request,apply,control]);
   const hostIds=hosts.map(h=>h.id).sort().join(',');
   useEffect(()=>{
+    setApprovals([]);
+    setQuestions({});
     if(!enabled)return;
     let disposed=false;
     const timers:number[]=[];
@@ -104,8 +107,9 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
       setStatus(s=>({...s,[host]:'connecting'}));
       const url=new URL('/api/dsh',window.location.href);
       url.protocol=url.protocol==='https:'?'wss:':'ws:';url.searchParams.set('host',host);
-      const ws=new WebSocket(url);const peer:Peer={ws,ready:false,pending:new Map()};peers.current.set(host,peer);
+      const ws=new WebSocket(url);const peer:Peer={ws,ready:false,pending:new Map(),approvals:new Map()};peers.current.set(host,peer);
       ws.onmessage=ev=>{
+        if (disposed || peers.current.get(host) !== peer) return;
         let f:Record<string,unknown>;try{f=obj(JSON.parse(ev.data));}catch{return;}
         if(typeof f.id==='number'){
           const p=peer.pending.get(f.id);if(!p)return;
@@ -139,11 +143,18 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
         }else if(f.type==='listChanged'){
           const old=refreshTimers.get(host);if(old)clearTimeout(old);
           refreshTimers.set(host,window.setTimeout(()=>void refresh(host).catch(()=>{}),300));
-        }else if(f.type==='approval'&&typeof f.eventId==='string'){
-          const detail=obj(f.detail);
-          setApproval({hostId:host,eventId:f.eventId,method:String(detail.toolName??'DSH'),detail:JSON.stringify(detail,null,2)});
-        }else if(f.type==='approvalCancelled'){setApproval(a=>a?.eventId===f.eventId?null:a);}
-        else if(f.type==='disconnected')ws.close();
+        } else if (f.type === 'approval' && typeof f.eventId === 'string' && typeof f.sessionId === 'string') {
+          if (peer.approvals.has(f.eventId)) return;
+          const approval: DshApproval = {
+            source: 'dsh', hostId: host, threadId: f.sessionId, id: f.eventId,
+            key: approvalKey('dsh', host, f.eventId), method: 'dsh/approval', params: obj(f.detail),
+          };
+          peer.approvals.set(approval.id, approval);
+          setApprovals(all => [...all, approval]);
+        } else if (f.type === 'approvalCancelled' && typeof f.eventId === 'string') {
+          peer.approvals.delete(f.eventId);
+          setApprovals(all => all.filter(a => a.hostId !== host || a.id !== f.eventId));
+        } else if(f.type==='disconnected')ws.close();
       };
       ws.onclose=()=>{
         peer.ready=false;
@@ -152,7 +163,7 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
         if(disposed)return;
         setConversations(all=>all.map(c=>c.hostId===host?{...c,syncPending:true}:c));
         setStatus(s=>({...s,[host]:'offline'}));
-        setApproval(a=>a?.hostId===host?null:a);
+        setApprovals(all=>all.filter(a=>a.hostId!==host));
         setQuestions(q=>Object.fromEntries(Object.entries(q).filter(([,v])=>v.hostId!==host)));
         timers.push(window.setTimeout(()=>connect(host),5000));
       };
@@ -224,10 +235,24 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
   const queues=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshQueue(v)]));
   const goals=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshGoal(v)]));
   const threadPermissions=Object.fromEntries(Object.entries(projections).map(([k,v])=>{const value=obj(v.permissions).currentValue;const mode:PermissionMode=value==='workspace-write'?'default':value==='read-only'?'read-only':value==='danger-full-access'?'full-access':'custom';return [k,mode];}));
-  return {status,conversations,models,permissions,approval,refresh,select,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,
+  return {status,conversations,models,permissions,approvals,refresh,select,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,
     answerQuestion:async(host:HostId,eventId:string,answers:unknown[])=>{await request(host,'questionAnswer',{eventId,answers});setQuestions(q=>{const next={...q};delete next[key(host,eventId)];return next;});},
-    replyApproval:(decision:'accept'|'decline')=>{
-      if(!approval)return;
-      void request(approval.hostId,'approval',{eventId:approval.eventId,decision:decision==='accept'?'allowed-once':'rejected'}).then(()=>setApproval(null)).catch(()=>{});
+    replyApproval: async (approval: DshApproval, result: Record<string,unknown>) => {
+      const { hostId, id } = approval;
+      const peer = peers.current.get(hostId);
+      if (!peer || approval.submitted || peer.approvals.get(id) !== approval ||
+          (result.decision !== 'accept' && result.decision !== 'decline')) throw Error('APPROVAL_NOT_PENDING');
+      const submitted = { ...approval, submitted: true };
+      peer.approvals.set(id, submitted);
+      setApprovals(all => all.map(a => a === approval ? submitted : a));
+      try {
+        await request(hostId, 'approval', { eventId: id, decision: result.decision === 'accept' ? 'allowed-once' : 'rejected' });
+        if (peer.approvals.get(id) === submitted) peer.approvals.delete(id);
+        setApprovals(all => all.filter(a => a !== submitted));
+      } catch (error) {
+        if (peer.approvals.get(id) === submitted) peer.approvals.set(id, approval);
+        setApprovals(all => all.map(a => a === submitted ? approval : a));
+        throw error;
+      }
     }};
 }

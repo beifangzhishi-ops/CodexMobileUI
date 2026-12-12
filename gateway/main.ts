@@ -340,12 +340,15 @@ export function createGateway(config: Config) {
           });
           upstream.on('message', (message, isBinary) => {
             if (!isBinary) {
-              approvalBridge.observeNativeFrame(message.toString());
               try {
                 const response = JSON.parse(message.toString()) as {
                   id?: number; result?: unknown; error?: { code?: number; message?: string };
                   method?: string; params?: Record<string, unknown>;
                 };
+                if (!approvalBridge.observeNativeFrame(response)) {
+                  client.close(1011, 'ambiguous native approval');
+                  return;
+                }
                 // A native server request can also carry a numeric id. Only a
                 // response (no method) may fulfill our internal RPC; otherwise
                 // approvals/elicitation requests can be swallowed on ID overlap.

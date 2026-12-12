@@ -66,6 +66,14 @@ Web Coordinator 只接受配置的 Tailnet HTTPS 主机与端口 和同源 WebSo
 
 When the shared quota guard is triggered, each Gateway also follows native sub-agent activity links recursively, including descendants of already-terminal parent turns. It interrupts only verified active thread/turn pairs, repeats discovery while blocked, and does not report confirmed termination while a host or descendant scan remains unverified.
 
+## 会话审批与问答
+
+主对话与旁路对话按主机、Harness 和会话 ID 筛选审批卡片。输入区可以同时显示多条请求。收起卡片保留当前输入，后台会话在侧栏显示待处理标记。旁路面板关闭时，主对话行和旁路入口也会提示。
+
+Codex 请求和结束通知由 `shared/approvalProtocol.ts` 统一校验。每条 WebSocket 连接有独立的 `ApprovalBridge`，按原生请求 ID 保存当前请求的回答约束。Coordinator 与远端 Agent 分别校验，直接连接 App Server 的一端按原始权限请求构造授权结果。MCP 表单按字段类型、枚举、范围及必填项验证，工具授权按原生请求提供的范围生成选项。文件修改审批保留路径，转发前移除补丁正文。
+
+DSH 使用原生事件 ID 和会话 ID 处理审批及问答。事件等待原生确认时，重复提交会被拒绝。连接关闭时清空该连接的待处理事件。
+
 ## 消息和文件
 
 图片作为原生 `localImage` 消息部分上传；普通用户文件通过 `web/attachment/*` 在实际主机写入服务器管理目录，以 Codex Desktop 原生文件引用格式发送，绝不添加 MobileUI 自造的读文件提示词。图片和普通文件合计最多 4 个，普通文件单个 8 MiB。上传分块并提供进度及取消，上传标识仅归当前连接拥有。

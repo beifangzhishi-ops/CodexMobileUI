@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, Plus, RefreshCw, Square, X } from 'lucide-react';
 import type { Conversation } from './types';
-import type { useLiveCodex } from './useLiveCodex';
+import type { useLiveAgents } from './useLiveAgents';
+import { ApprovalStack } from './ApprovalCard';
 import type { PathHosts } from './pathHosts';
 import { MessageMarkdown } from './MessageMarkdown';
 import { groupSubAgentActivity, ReasoningActivity, SubAgentActivityFeed } from './ThreadActivity';
@@ -11,7 +12,7 @@ import { TurnActivityHeader, useTurnActivityExpansion } from './TurnActivityHead
 
 type Props = {
   source: Conversation;
-  live: ReturnType<typeof useLiveCodex>;
+  live: ReturnType<typeof useLiveAgents>;
   pathHosts: PathHosts;
   drafts: Record<string, string>;
   setDraft: (key: string, value: string, expected?: string) => void;
@@ -19,7 +20,6 @@ type Props = {
   initialSelection?: string;
 };
 export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClose, initialSelection }: Props) {
-  const [selected, setSelected] = useState<string | null | undefined>(initialSelection ? null : undefined);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -31,7 +31,12 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
   const online = live.status[hostId] === 'online';
   const sides = live.conversations.filter((c) => c.hostId === hostId && c.attachedToThreadId === sourceId)
     .sort((a, b) => b.updatedAt - a.updatedAt);
+  const hostApprovals = live.approvals.filter(a => a.source === 'codex' && a.hostId === hostId);
+  const waiting = new Set(hostApprovals.filter(a => !a.submitted).map(a => a.threadId));
+  const [selected, setSelected] = useState<string | null | undefined>(() =>
+    initialSelection ? null : sides.find(c => waiting.has(c.id))?.id);
   const side = sides.find((c) => c.id === selected);
+  const approvals = hostApprovals.filter(a => a.threadId === side?.id);
   const keyFor = (id: string | null | undefined) => hostId + ':' + sourceId + ':' + (id ?? 'new');
   const draftKey = keyFor(selected), draft = drafts[draftKey] ?? '';
   // The native attached-thread read contains its own turns only; inherited
@@ -117,6 +122,7 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
     <div className="side-chat-tabs" role="tablist" aria-label="旁路对话列表">
       {sides.map((item, index) => <button key={item.id} type="button" role="tab" aria-selected={selected === item.id}
         disabled={sending} title={item.title} onClick={() => { setSelected(item.id); setError(''); }}>
+        {waiting.has(item.id) && <span className="approval-row-mark" role="img" aria-label="等待审批或回答">●</span>}
         {item.running && <span className="activity-spinner"/>}{item.title === '新对话' ? '旁路 ' + (index + 1) : item.title}
       </button>)}
       <button type="button" title="新建旁路对话" aria-label="新建旁路对话" disabled={sending}
@@ -167,6 +173,7 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
     </div>
     {error && <div className="side-chat-error" role="status">{error}</div>}
     <div className="side-chat-composer">
+      {approvals.length > 0 && <ApprovalStack requests={approvals} messages={messages} reply={live.replyApproval}/>}
       {side?.model && <span className="side-status">{side.model}{side.reasoningEffort ? ' · ' + side.reasoningEffort : ''}</span>}
       <textarea ref={input} value={draft} maxLength={12000} placeholder="在旁路对话中提问"
         onChange={(e) => setDraft(draftKey, e.target.value)}

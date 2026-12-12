@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -96,7 +97,41 @@ function call(socket, id, method, params) {
   });
 }
 
-test('isolated Coordinator and peer Agent validate thread settings and independent scheduler routing', async (t) => {
+async function checkApprovalRelay(browser, host) {
+  const { threadId, browserPeer } = host;
+  const send = (socket, value) => socket.send(JSON.stringify(value));
+  const next = async socket => {
+    const [frame] = await once(socket, 'message', { signal: AbortSignal.timeout(5000) });
+    return JSON.parse(String(frame));
+  };
+  const params = { threadId, turnId: 'turn', itemId: 'item' };
+  const permissions = { network: { enabled: true }, fileSystem: null };
+  const permission = { id: 52, method: 'item/permissions/requestApproval', params: { ...params, permissions } };
+  const mcp = { id: 'mcp-52', method: 'mcpServer/elicitation/request', params: {
+    threadId, serverName: 'tools', mode: 'form', requestedSchema: { type: 'object', properties: {} },
+    _meta: { codex_approval_kind: 'mcp_tool_call', connector_id: 'test', tool_params: {}, persist: ['session'] },
+  } };
+  send(browserPeer, permission);
+  assert.deepEqual(await next(browser), permission);
+  send(browserPeer, mcp);
+  assert.deepEqual(await next(browser), mcp);
+  const answer = { id: mcp.id, result: { action: 'accept', content: {}, _meta: { persist: 'session' } } };
+  send(browser, answer);
+  assert.deepEqual(await next(browserPeer), answer);
+  send(browser, { id: 52, result: { decision: 'grantStrictTurn' } });
+  assert.deepEqual(await next(browserPeer), { id: 52, result: {
+    permissions: { network: { enabled: true } }, scope: 'turn', strictAutoReview: true,
+  } });
+  send(browserPeer, { id: 53, method: 'item/fileChange/requestApproval', params: {
+    ...params, changes: [{ path: 'README.md', kind: 'update', diff: 'private patch' }],
+  } });
+  assert.deepEqual((await next(browser)).params.changes, [{ path: 'README.md', kind: 'update' }]);
+  send(browser, answer);
+  const [code] = await once(browser, 'close', { signal: AbortSignal.timeout(5000) });
+  assert.equal(code, 1008, 'a second answer for the consumed MCP request must be rejected');
+}
+
+test('isolated Coordinator and peer Agent validate approvals, thread settings and independent scheduler routing', async (t) => {
   const fixture = resolve(repo, '.tmp', 'thread-settings-bridge-' + randomUUID());
   const state = resolve(fixture, '.state');
   const agentState = resolve(fixture, 'web/.state');
@@ -163,6 +198,7 @@ test('isolated Coordinator and peer Agent validate thread settings and independe
         const message = JSON.parse(String(data));
         if (typeof message.id !== 'number' || !message.method) return;
         host.calls.push(message);
+        if (message.method === 'thread/goal/get') host.browserPeer = socket;
         let result = {};
         let error;
         if (message.method === 'model/list') result = { data: [{
@@ -378,6 +414,8 @@ test('isolated Coordinator and peer Agent validate thread settings and independe
         threadId: nativeHost.threadId, permissions: ':read-only', approvalsReviewer: 'user',
       });
       assert.deepEqual(deniedProfile.error, { code: -32602, message: 'PERMISSION_UPDATE_REJECTED' });
+      await call(socket, id++, 'thread/goal/get', { threadId: nativeHost.threadId });
+      await t.test(hostId + ' answers only its own outstanding native requests', () => checkApprovalRelay(socket, nativeHost));
     }
 
     for (const host of hostFixtures) {
