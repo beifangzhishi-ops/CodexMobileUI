@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { isAbsolute, normalize } from 'node:path';
+import { resolve, normalize } from 'node:path';
 import { realpath, lstat } from 'node:fs/promises';
+import { validDshProjectId, dshWorkspace } from './dshWorkspaces.mjs';
 
 const record=v=>v&&typeof v==='object'&&!Array.isArray(v);
 const text=(v,n)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!v.includes('\0');
@@ -9,8 +10,8 @@ const pathKey=v=>typeof v==='string'?normalize(v).toLowerCase():'';
 const req=request=>({request});
 export const scheduledDshSessions=new Set();
 export function validDshScheduledInput(v){
-  return record(v)&&Object.keys(v).every(k=>['action','cwd','prompt','threadId','model','effort','permissionMode','timeZone'].includes(k))&&
-    ['check','run'].includes(v.action)&&text(v.cwd,4096)&&isAbsolute(v.cwd)&&text(v.prompt,12000)&&
+  return record(v)&&Object.keys(v).every(k=>['action','projectId','taskId','workspaceMode','prompt','threadId','model','effort','permissionMode','timeZone'].includes(k))&&
+    ['check','run'].includes(v.action)&&validDshProjectId(v.projectId)&&/^[a-f0-9-]{36}$/.test(v.taskId??'')&&['project','worktree'].includes(v.workspaceMode)&&text(v.prompt,12000)&&
     (v.threadId===null||id(v.threadId))&&(v.model===null||text(v.model,512))&&(v.effort===null||text(v.effort,80))&&
     ['read-only','workspace-write'].includes(v.permissionMode)&&text(v.timeZone,100);
 }
@@ -65,21 +66,36 @@ export function trackScheduledTurn(requestId,onTurn,onEnd){
   };
 }
 
-export async function executeDshScheduled(host,task,emit,signal){
+export async function executeDshScheduled(host,task,emit,signal,worktree){
   if(!validDshScheduledInput(task))throw Error('INVALID_TASK');
   const peer=await host.connect('none');
   let stop,ownedSession;
   try{
-    const cwd=await realpath(task.cwd);
-    if(!(await lstat(cwd)).isDirectory())throw Error('PROJECT_ROOT_INVALID');
+    const workspace=await dshWorkspace(peer,task.projectId);
+    const root=await realpath(workspace.path);
+    if(!(await lstat(root)).isDirectory())throw Error('PROJECT_ROOT_INVALID');
+    let cwd=root;
+    if(task.workspaceMode==='worktree'){
+      if(!worktree)throw Error('WORKTREE_UNAVAILABLE');
+      if(task.action==='run')cwd=await worktree.ensureTaskWorktree(root,task.taskId,worktree.stateDirectory);
+      else {
+        const git=await worktree.inspectGitProject(root);
+        if(task.threadId)cwd=resolve(worktree.stateDirectory,'automation-worktrees',task.taskId,git.relativeProject);
+      }
+    }
+    if(task.threadId&&task.workspaceMode==='project'&&!workspace.sessionIds?.includes(task.threadId))throw Error('THREAD_PROJECT_MISMATCH');
     const selection=await checkDshScheduledSelection(peer,{...task,cwd});
     if(task.action==='check')return;
     signal?.throwIfAborted();
     let sessionId=task.threadId;
     if(!sessionId){
-      const value=await peer.call('workspace/create',req({path:cwd}));
-      if(typeof value?.workspace?.workspaceId!=='string')throw Error('DSH_WORKSPACE_UNCONFIRMED');
-      const created=await peer.call('session/create',req({workspaceId:value.workspace.workspaceId}));
+      let workspaceId=workspace.workspaceId;
+      if(task.workspaceMode==='worktree'){
+        const value=await peer.call('workspace/create',req({path:cwd}));
+        workspaceId=value?.workspace?.workspaceId;
+        if(typeof workspaceId!=='string')throw Error('DSH_WORKSPACE_UNCONFIRMED');
+      }
+      const created=await peer.call('session/create',req({workspaceId}));
       sessionId=created?.sessionId;
       if(!id(sessionId))throw Error('DSH_CREATE_UNCONFIRMED');
     }

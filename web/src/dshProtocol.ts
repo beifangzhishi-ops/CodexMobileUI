@@ -8,7 +8,6 @@ export const isDshSession = (id: string | null | undefined) => !!id && /^session
 const array = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
 const str = (v: unknown) => typeof v === 'string' ? v : '';
 const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : undefined;
-const pathKey = (v: unknown) => str(v).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 const modelKey = (provider: string, model: string) => JSON.stringify([provider, model]);
 export function dshModelSelection(id: string) {
   const parts: unknown = JSON.parse(id);
@@ -34,26 +33,27 @@ function selection(values: Record<string, unknown>) {
   const provider = str(selected.provider), model = str(selected.model);
   return { model: provider && model ? modelKey(provider, model) : null, reasoningEffort: str(selected.reasoningEffort) || null };
 }
-export function dshConversations(raw: unknown, hostId: HostId, projects: readonly NativeProject[]): Conversation[] {
+export const dshProjectId = (workspaceId: string) => 'dsh-' + workspaceId;
+export const isDshProjectId = (id: unknown) => typeof id === 'string' && /^dsh-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
+export function dshProjects(raw: unknown, hostId: HostId): NativeProject[] {
+  return array(obj(obj(raw).workspaces).items).flatMap((row,position) => {
+    const w=obj(row), id=str(w.workspaceId), path=str(w.path), title=str(w.title);
+    return isDshProjectId(dshProjectId(id)) && path && title ? [{id:dshProjectId(id),hostId,name:title,roots:[path],position,agent:'dsh'}] : [];
+  });
+}
+export function dshConversations(raw: unknown, hostId: HostId): Conversation[] {
   const response = obj(raw), workspaces = obj(response.workspaces);
   const archived = new Set(array(workspaces.archivedSessionIds));
   const memberships = new Map<string, string>();
-  const projectForPath = (path: unknown) => {
-    const matches = projects.filter(p => p.hostId === hostId && p.agent !== 'codex' && pathKey(p.roots[0]) && pathKey(p.roots[0]) === pathKey(path));
-    const tagged = matches.filter(p => p.agent === 'dsh');
-    const candidates = tagged.length ? tagged : matches;
-    return candidates.length === 1 ? candidates[0] : undefined;
-  };
   for (const item of array(workspaces.items)) {
-    const w = obj(item);
-    const p = projectForPath(w.path);
-    if (p) for (const id of array(w.sessionIds)) if (typeof id === 'string') memberships.set(id,p.id);
+    const w = obj(item), workspaceId = str(w.workspaceId);
+    if (isDshProjectId(dshProjectId(workspaceId))) for (const id of array(w.sessionIds)) if (typeof id === 'string') memberships.set(id,dshProjectId(workspaceId));
   }
   return array(obj(response.sessions).items).flatMap(row => {
     const r = obj(row), id = str(r.sessionId), values = obj(obj(r.projections).values);
     if (!isDshSession(id) || r.origin === 'subagent') return [];
     const running = r.running === true;
-    return [{ id, hostId, backend:'dsh' as const, project: memberships.get(id) ?? projectForPath(r.cwd||values.workingDirectory)?.id ?? null, cwd:str(r.cwd)||str(values.workingDirectory)||null,
+    return [{ id, hostId, backend:'dsh' as const, project: memberships.get(id) ?? null, cwd:str(r.cwd)||str(values.workingDirectory)||null,
       title:str(values.title)||'DSH 新对话', ...selection(values), updatedAt:n(r.updatedAt)??0,
       status:running?'running' as const:'idle' as const, archived:archived.has(id), running, messages:[] }];
   });

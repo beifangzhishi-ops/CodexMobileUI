@@ -3,7 +3,7 @@ import type { Host, HostId, Conversation } from './types';
 import type { NativeProject, NativeModel, NativePermission } from './nativeProtocol';
 import { obj } from './nativeProtocol';
 import { hasAbsolutePaths } from './pathHosts';
-import { dshConversations, dshModels, dshSnapshot, dshFrame, dshHistory, dshProjectionModel, dshModelSelection, dshContext, dshQueue, dshGoal, type DshJournal } from './dshProtocol';
+import { dshConversations, dshProjects, dshModels, dshSnapshot, dshFrame, dshHistory, dshProjectionModel, dshModelSelection, dshContext, dshQueue, dshGoal, type DshJournal } from './dshProtocol';
 import type { PermissionMode, SendOptions } from './useLiveCodex';
 import { approvalKey, type DshApproval } from './approvalState';
 
@@ -18,16 +18,16 @@ async function encodeFile(file:File){
 }
 const preset = (mode: PermissionMode) => ({ default:'workspace-write', 'read-only':'read-only', 'full-access':'danger-full-access', 'auto-review':'', custom:'' })[mode];
 
-export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: boolean) {
+export function useDshAgent(hosts: Host[]) {
   const peers = useRef(new Map<HostId, Peer>());
   const seq = useRef(0);
   const journals = useRef(new Map<string, DshJournal>());
   const buffered = useRef(new Map<string, unknown[]>());
   const followed = useRef(new Map<HostId, string>());
-  const latestProjects = useRef(projects); latestProjects.current = projects;
   const controls = useRef(new Map<string,{values:Record<string,unknown>; seqs:Map<string,number>}>());
   const [projections,setProjections] = useState<Record<string,Record<string,unknown>>>({});
   const [status,setStatus] = useState<Record<HostId,Status>>({});
+  const [projects,setProjects] = useState<NativeProject[]>([]);
   const [conversations,setConversations] = useState<Conversation[]>([]);
   const [models,setModels] = useState<Record<HostId,NativeModel[]>>({});
   const [permissions,setPermissions] = useState<Record<HostId,NativePermission[]>>({});
@@ -64,7 +64,8 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
   },[]);
   const refresh = useCallback(async(host:HostId)=>{
     const raw=await request(host,'list');
-    const next=dshConversations(raw,host,latestProjects.current);
+    const next=dshConversations(raw,host);
+    setProjects(all=>[...all.filter(p=>p.hostId!==host),...dshProjects(raw,host)]);
     setConversations(all=>[...all.filter(c=>c.hostId!==host),...next.map(c=>{
       const prev=all.find(x=>x.hostId===host&&x.id===c.id);
       const latest=controls.current.get(key(host,c.id))?.values;
@@ -98,7 +99,6 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
   useEffect(()=>{
     setApprovals([]);
     setQuestions({});
-    if(!enabled)return;
     let disposed=false;
     const timers:number[]=[];
     const refreshTimers=new Map<string,number>();
@@ -170,7 +170,7 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
     };
     for(const h of hostIds.split(',').filter(Boolean))connect(h);
     return()=>{disposed=true;timers.forEach(clearTimeout);refreshTimers.forEach(clearTimeout);peers.current.forEach(p=>p.ws.close());peers.current.clear();};
-  },[enabled,hostIds,request,refresh,select,apply,control]);
+  },[hostIds,request,refresh,select,apply,control]);
   const setThreadPermission=async(host:HostId,id:string,mode:PermissionMode)=>{
     const p=preset(mode);if(!p)throw Error('DSH_PERMISSION_UNSUPPORTED');
     await request(host,'permission',{sessionId:id,preset:p});
@@ -235,7 +235,7 @@ export function useDshAgent(hosts: Host[], projects: NativeProject[], enabled: b
   const queues=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshQueue(v)]));
   const goals=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshGoal(v)]));
   const threadPermissions=Object.fromEntries(Object.entries(projections).map(([k,v])=>{const value=obj(v.permissions).currentValue;const mode:PermissionMode=value==='workspace-write'?'default':value==='read-only'?'read-only':value==='danger-full-access'?'full-access':'custom';return [k,mode];}));
-  return {status,conversations,models,permissions,approvals,refresh,select,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,
+  return {status,projects,conversations,models,permissions,approvals,refresh,select,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,
     answerQuestion:async(host:HostId,eventId:string,answers:unknown[])=>{await request(host,'questionAnswer',{eventId,answers});setQuestions(q=>{const next={...q};delete next[key(host,eventId)];return next;});},
     replyApproval: async (approval: DshApproval, result: Record<string,unknown>) => {
       const { hostId, id } = approval;

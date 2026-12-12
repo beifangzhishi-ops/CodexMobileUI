@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, lstat, realpath } from 'node:fs/promises';
-import { join, isAbsolute } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { readDshRules, writeDshRules, settingMutationAllowed } from './dshSettings.mjs';
 import { manageDshPlugins, validPluginManagement } from './pluginManagement.mjs';
 import { resolveUserTextDetailed, validatePathHosts } from './pathResolver.mjs';
 import { readDshPublicationText } from './dshPublication.mjs';
+import { dshProjectId, validDshProjectId, nativeWorkspaceId, dshWorkspace } from './dshWorkspaces.mjs';
 import { scheduledDshSessions } from './dshScheduler.mjs';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -19,7 +20,7 @@ const data = (value, max) => typeof value === 'string' && value.length > 0 && va
 const imgTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const request = value => ({ request: value });
 const session = sessionId => request({ sessionId });
-const known = new Set(['list', 'models', 'permissions', 'settings', 'setting', 'rulesRead', 'rulesWrite', 'patchRead', 'patchWrite', 'pluginManage', 'pathResolve', 'publication', 'create',
+const known = new Set(['list', 'models', 'permissions', 'settings', 'setting', 'rulesRead', 'rulesWrite', 'patchRead', 'patchWrite', 'pluginManage', 'pathResolve', 'publication', 'create', 'projectDirectories', 'projectCreate', 'projectRename', 'projectDelete', 'projectRulesRead', 'projectRulesWrite',
   'follow', 'unfollow', 'page', 'prompt', 'upload', 'rename', 'archive', 'cancel',
   'model', 'permission', 'plan', 'compact', 'fork', 'queue', 'goal', 'search', 'approval', 'skills', 'attachment',
   'childFollow', 'childPage', 'childUnfollow', 'questionAnswer', 'questionContinue']);
@@ -52,8 +53,21 @@ export function validDshRequest(message) {
     case 'pathResolve': return exact(p,['text','hosts'])&&bounded(p.text,12000)&&obj(p.hosts)&&JSON.stringify(p.hosts).length<=4096&&(()=>{try{validatePathHosts(p.hosts);return true;}catch{return false;}})();
     case 'setting': return exact(p,['ns','path','value','revision']) && bounded(p.ns,128) && Array.isArray(p.path) && p.path.length<=8 && p.path.every(k=>bounded(k,128)) && Number.isSafeInteger(p.revision) && (typeof p.value==='string'&&p.value.length<=4096||typeof p.value==='boolean'||typeof p.value==='number'&&Number.isFinite(p.value));
     case 'rulesWrite': case 'patchWrite': return exact(p,['text','revision']) && typeof p.text==='string' && Buffer.byteLength(p.text)<=131072 && !p.text.includes('\0') && typeof p.revision==='string' && /^(missing|sha256:[a-f0-9]{64})$/.test(p.revision);
+    case 'projectDirectories':
+      return exact(p,['locator']) && (p.locator===undefined || bounded(p.locator,1600) && /^r\d{1,2}(?:\/[\w%.-]+){0,13}$/.test(p.locator));
+    case 'projectCreate':
+      return exact(p,['name','locator']) && bounded(p.name,80) && !/[\x00-\x1f]/.test(p.name) &&
+        bounded(p.locator,1600) && /^r\d{1,2}(?:\/[\w%.-]+){0,13}$/.test(p.locator);
+    case 'projectRename':
+      return exact(p,['projectId','name']) && validDshProjectId(p.projectId) && bounded(p.name,80) && !/[\x00-\x1f]/.test(p.name);
+    case 'projectDelete': case 'projectRulesRead':
+      return exact(p,['projectId']) && validDshProjectId(p.projectId);
+    case 'projectRulesWrite':
+      return exact(p,['projectId','text','revision']) && validDshProjectId(p.projectId) &&
+        typeof p.text==='string' && Buffer.byteLength(p.text)<=131072 && !p.text.includes('\0') &&
+        typeof p.revision==='string' && /^(missing|sha256:[a-f0-9]{64})$/.test(p.revision);
     case 'create':
-      return exact(p, ['projectId']) && (p.projectId === null || ident(p.projectId));
+      return exact(p, ['projectId']) && (p.projectId === null || validDshProjectId(p.projectId));
     case 'follow': case 'unfollow': case 'cancel': case 'compact': case 'skills':
       return exact(p, ['sessionId']) && ident(p.sessionId);
     case 'plan': return exact(p, ['sessionId','active']) && ident(p.sessionId) && typeof p.active === 'boolean';
@@ -115,10 +129,11 @@ export class DshAgentConnection {
   #eventReady = null;
   #eventCancel = null;
   #controlCancel = null;
+  #workspaceCancel = null;
   #questionClaims = new Map();
   #answering = new Set();
-  constructor(peer, { send, resolveProject, home, hostId, publishVerified }) {
-    this.peer = peer; this.send = send; this.resolveProject = resolveProject; this.home = home; this.hostId=hostId;this.publishVerified=publishVerified;
+  constructor(peer, { send, directories, home, hostId, publishVerified }) {
+    this.peer = peer; this.send = send; this.directories = directories; this.home = home; this.hostId=hostId;this.publishVerified=publishVerified;
   }
   async start() {
     this.#eventReady = new Promise((resolve, reject) => {
@@ -170,6 +185,9 @@ export class DshAgentConnection {
     this.#controlCancel = this.peer.stream('session/control', {}, frame => {
       if (frame?.type === 'baseline' || frame?.type === 'projection') this.send({ type: 'control', frame });
     }, () => this.send({ type: 'disconnected' }));
+    this.#workspaceCancel = this.peer.stream('workspace/follow', {}, frame => {
+      if (frame?.type && frame.type !== 'baseline') this.send({type:'listChanged'});
+    }, () => this.send({type:'disconnected'}));
   }
   #answer(eventId, outcome) {
     return this.peer.call('$events/result', { clientId: this.#eventClient, eventId, outcome });
@@ -222,19 +240,41 @@ export class DshAgentConnection {
         return this.publishVerified({threadId:p.sessionId,itemId:p.itemId,linkIndex:p.linkIndex,text});
       }
       case 'pathResolve': return resolveUserTextDetailed(p.text,this.hostId,validatePathHosts(p.hosts));
+      case 'projectDirectories':
+        return this.directories.list(p.locator);
+      case 'projectCreate': {
+        const path = await this.directories.resolve(p.locator);
+        const frame=await peer.first('workspace/follow');
+        if(frame?.type!=='baseline'||!Array.isArray(frame.value?.items))throw Error('DSH_LIST_INVALID');
+        const title=p.name.trim();
+        const existing=frame.value.items.find(w=>w.title===title);
+        if(existing && existing.path.replace(/\\/g,'/').toLowerCase()!==path.replace(/\\/g,'/').toLowerCase())throw Error('DSH_PROJECT_NAME_CONFLICT');
+        const result = await peer.call('workspace/create', request({path}));
+        let workspace = result?.workspace;
+        if (!workspace || !validDshProjectId(dshProjectId(workspace.workspaceId))) throw Error('DSH_WORKSPACE_UNCONFIRMED');
+        if (result.created && workspace.title !== p.name.trim()) {
+          const renamed = await peer.call('workspace/rename', request({workspaceId:workspace.workspaceId,title:p.name.trim()}));
+          if (renamed?.workspace?.workspaceId !== workspace.workspaceId) throw Error('DSH_WORKSPACE_UNCONFIRMED');
+          workspace = renamed.workspace;
+        }
+        return {project:{id:dshProjectId(workspace.workspaceId),name:workspace.title}};
+      }
+      case 'projectRename':
+        return peer.call('workspace/rename',request({workspaceId:nativeWorkspaceId(p.projectId),title:p.name.trim()}));
+      case 'projectDelete':
+        return peer.call('workspace/delete',request({workspaceId:nativeWorkspaceId(p.projectId)}));
+      case 'projectRulesRead':
+        return readDshRules((await dshWorkspace(peer,p.projectId)).path,'projectRules');
+      case 'projectRulesWrite':
+        return writeDshRules((await dshWorkspace(peer,p.projectId)).path,p,'projectRules');
       case 'create': {
-        let cwd;
-        if (p.projectId === null) {
-          cwd = join(this.home, 'workspaces', randomUUID());
-          await mkdir(cwd, { recursive: true });
-        } else cwd = await this.resolveProject(p.projectId);
-        if (typeof cwd !== 'string' || !isAbsolute(cwd) || !(await lstat(cwd)).isDirectory() || (await lstat(cwd)).isSymbolicLink())
-          throw Error('DSH_PROJECT_INVALID');
-        cwd = await realpath(cwd);
-        if (p.projectId === null) return peer.call('session/create', request({ cwd }));
-        const value = await peer.call('workspace/create', request({ path: cwd }));
-        if (!ident(value?.workspace?.workspaceId)) throw Error('DSH_WORKSPACE_UNCONFIRMED');
-        return peer.call('session/create', request({ workspaceId: value.workspace.workspaceId }));
+        if (p.projectId !== null) {
+          const workspace = await dshWorkspace(peer,p.projectId);
+          return peer.call('session/create',request({workspaceId:workspace.workspaceId}));
+        }
+        const cwd = join(this.home,'workspaces',randomUUID());
+        await mkdir(cwd,{recursive:true});
+        return peer.call('session/create',request({cwd}));
       }
       case 'follow': case 'childFollow': {
         const address=method==='childFollow'?await this.#childAddress(p):{kind:'session',sessionId:p.sessionId};
@@ -342,18 +382,18 @@ export class DshAgentConnection {
     this.#questionClaims.clear();
     for (const stop of this.#streams.values()) stop();
     this.#streams.clear(); this.#receipts.clear(); this.#pending.clear();
-    this.#controlCancel?.(); this.#eventCancel?.(); this.peer.close();
+    this.#workspaceCancel?.(); this.#controlCancel?.(); this.#eventCancel?.(); this.peer.close();
   }
 }
 
-export async function attachDshBrowser(browser, host, resolveProject, hostId, publishVerified) {
+export async function attachDshBrowser(browser, host, directories, hostId, publishVerified) {
   let connection;
   const safeSend = value => { if (browser.readyState === WebSocket.OPEN) browser.send(JSON.stringify(value)); };
   const close = () => connection?.close();
   browser.once('close', close);
   try {
     const peer = await host.connect();
-    connection = new DshAgentConnection(peer, { send: safeSend, resolveProject, home: host.home, hostId, publishVerified });
+    connection = new DshAgentConnection(peer, { send: safeSend, directories, home: host.home, hostId, publishVerified });
     if (browser.readyState !== WebSocket.OPEN) return close();
     peer.socket.once('close', () => browser.close(1011, 'DSH disconnected'));
     await connection.start();

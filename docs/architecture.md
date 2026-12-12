@@ -118,4 +118,4 @@ Android 只消费服务端 ID，由 `src/core/nativePublicationDownload.ts` 保�
 
 ## Native projects and global rules
 
-The sidebar lists native projects across hosts, displaying the device and Harness for each row. Native project IDs, conversations and execution directories remain owned by the host. Project rules are edited via the native host file service. Global rules synchronize within each Harness using revision checks, persisted merge bases and Git three-way merging. Offline hosts reconcile when reachable; overlapping edits require explicit resolution.
+The sidebar lists independent Codex Projects and DSH Workspaces across hosts, displaying the device and Harness for each row. DSH projects use workspaceId and native sessionIds; matching directories never merge projects. Native project IDs, conversations and execution directories remain owned by the host. Project rules are edited via the native host file service. Global rules synchronize within each Harness using revision checks, persisted merge bases and Git three-way merging. Offline hosts reconcile when reachable; overlapping edits require explicit resolution.

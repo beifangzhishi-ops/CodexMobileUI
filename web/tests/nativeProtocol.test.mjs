@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parseSnapshot, applyNotice, parseProjects, projectAgents, parseThreads, parseModels,
+  parseSnapshot, applyNotice, parseProjects, parseThreads, parseModels,
   parseQueue, parsePermissions, parseGoal, displayUserText,
   parseThreadForkResponse,
 } from '../src/nativeProtocol.ts';
@@ -215,13 +215,7 @@ test('native fork response requires a real new thread identity', () => {
     /INVALID_FORK_RESPONSE/);
 });
 
-test('native project Agent metadata is authoritative; unassigned projects offer explicit choices', () => {
-  const [codex,dsh,unassigned] = parseProjects({data:[
-    {id:'c',name:'Repo',metadata:{'mobileui.agent':'codex'}},
-    {id:'d',name:'Repo',metadata:{'mobileui.agent':'dsh'}},
-    {id:'u',name:'Repo',metadata:{}},
-  ]},'6v');
-  assert.deepEqual(projectAgents(codex),['codex']);
-  assert.deepEqual(projectAgents(dsh),['dsh']);
-  assert.deepEqual(projectAgents(unassigned),['codex','dsh']);
+test('all App Server projects are Codex projects regardless of obsolete metadata', () => {
+  const projects = parseProjects({data:[{id:'c',name:'Repo'},{id:'d',name:'Repo',metadata:{'mobileui.agent':'dsh'}}]},'6v');
+  assert.deepEqual(projects.map(p=>p.agent),['codex','codex']);
 });

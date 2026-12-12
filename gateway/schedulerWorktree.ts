@@ -12,7 +12,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return result.stdout.trim();
 }
 
-/** Only Codex-native project roots can reach this entrypoint; never accept a client path. */
+/** Only native project roots can reach this entrypoint; never accept a client path. */
 export async function inspectGitProject(projectRoot: string): Promise<{
   repository: string; relativeProject: string;
 }> {

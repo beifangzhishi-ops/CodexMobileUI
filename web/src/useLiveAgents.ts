@@ -1,17 +1,34 @@
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { useLiveCodex, type SendOptions } from './useLiveCodex';
 import { useDshAgent } from './useDshAgent';
-import { isDshSession } from './dshProtocol';
+import { isDshSession, isDshProjectId } from './dshProtocol';
 import type { HostId } from './types';
 import { obj } from './nativeProtocol';
 import type { Approval } from './approvalState';
 
 export function useLiveAgents(){
   const codex=useLiveCodex();
-  const [enabled,setEnabled]=useState(()=>{try{return localStorage.getItem('mobileui:dsh-enabled')==='1';}catch{return false;}});
-  const dsh=useDshAgent(codex.hosts,codex.projects,enabled);
+  const dsh=useDshAgent(codex.hosts);
   const native=useCallback((host:HostId,method:string,id:string,extra:Record<string,unknown>={})=>dsh.request(host,method,{sessionId:id,...extra}),[dsh.request]);
   const request=useCallback((host:HostId,method:string,params:Record<string,unknown>={},timeout?:number)=>{
+      if(method==='web/projectDirectories' && params.agent==='dsh'){
+        const {agent,...directory}=params;return dsh.request(host,'projectDirectories',directory,timeout);
+      }
+      if(method==='web/projectCreate' && params.agent==='dsh'){
+        const {agent,idempotencyKey,...project}=params;return dsh.request(host,'projectCreate',project,timeout);
+      }
+      if(isDshProjectId(params.projectId)){
+        if(method==='project/update')return dsh.request(host,'projectRename',params,timeout);
+        if(method==='project/delete')return dsh.request(host,'projectDelete',params,timeout);
+      }
+      if(method==='web/hostFile' && isDshProjectId(obj(params.params).projectId)){
+        const p=obj(params.params);
+        if(params.method==='workspace/hostFileRead')return dsh.request(host,'projectRulesRead',{projectId:p.projectId},timeout);
+        if(params.method==='workspace/hostFileWrite')return dsh.request(host,'projectRulesWrite',{projectId:p.projectId,text:p.text,revision:p.revision},timeout);
+      }
+      if(method==='web/projectDirectories' && params.agent==='codex'){
+        const {agent,...directory}=params;return codex.request(host,method,directory,timeout);
+      }
       if(method==='web/publication'&&params.method==='workspace/publication/publish'){
         const p=obj(params.params);if(typeof p.threadId==='string'&&isDshSession(p.threadId))return native(host,'publication',p.threadId,{itemId:p.itemId,linkIndex:p.linkIndex});
       }
@@ -20,10 +37,11 @@ export function useLiveAgents(){
         return Promise.reject(Error('DSH_OPERATION_UNSUPPORTED'));
       }
       return codex.request(host,method,params,timeout);
-    },[native,codex.request]);
+    },[native,codex.request,dsh.request]);
   const readImage=useCallback((...args:Parameters<typeof codex.readImage>)=>isDshSession(args[1])?dsh.readImage(args[0],args[1],args[2]):codex.readImage(...args),[dsh.readImage,codex.readImage]);
   const approvals=[...codex.approvals,...dsh.approvals];
-  return {...codex,dsh,enableDsh:()=>{setEnabled(true);try{localStorage.setItem('mobileui:dsh-enabled','1');}catch{}},
+  return {...codex,dsh,
+    projects:[...codex.projects,...dsh.projects],
     conversations:[...codex.conversations,...dsh.conversations],
     approvals,
     contextUsages:{...codex.contextUsages,...dsh.contextUsages},queues:{...codex.queues,...dsh.queues},goals:{...codex.goals,...dsh.goals},threadPermissions:{...codex.threadPermissions,...dsh.threadPermissions},compactions:{...codex.compactions,...dsh.compactions},
@@ -36,7 +54,9 @@ export function useLiveAgents(){
     deleteQueued:async(host:HostId,id:string,itemId:string)=>{if(!isDshSession(id))return codex.deleteQueued(host,id,itemId);await native(host,'queue',id,{action:'remove',itemId});},
     select:(host:HostId,id:string,hit?:Parameters<typeof codex.select>[2])=>isDshSession(id)?dsh.select(host,id):codex.select(host,id,hit),
     readThread:(host:HostId,id:string)=>isDshSession(id)?dsh.select(host,id):codex.readThread(host,id),
-    refresh:async(host:HostId)=>{
+    refresh:async(host:HostId,agent?:'codex'|'dsh')=>{
+      if(agent==='codex')return codex.refresh(host);
+      if(agent==='dsh')return dsh.refresh(host);
       const results=await Promise.allSettled([codex.refresh(host),...(dsh.status[host]==='online'?[dsh.refresh(host)]:[])]);
       if(results.every(r=>r.status==='rejected'))throw (results[0] as PromiseRejectedResult).reason;
     },

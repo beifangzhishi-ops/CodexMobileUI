@@ -45,7 +45,7 @@ test('DSH adapter uses explicit original API envelopes and refuses receipts not 
   const calls = [];
   const peer = { call: async (method, args) => { calls.push([method,args]); return method === 'session/list' ? { items: [] } : { accepted: true }; },
     first: async () => ({ type:'baseline', value:{ items:[], archivedSessionIds:[] } }) };
-  const adapter = new DshAgentConnection(peer, { send() {}, resolveProject() {}, home:'unused' });
+  const adapter = new DshAgentConnection(peer, { send() {},  home:'unused' });
   await adapter.dispatch('list', {});
   assert.deepEqual(calls[0], ['session/list',{ _request:{} }]);
   await adapter.dispatch('archive', { sessionId: 'session-1', archived: true });
@@ -151,4 +151,31 @@ test('DSH questions accept only native question IDs, labels and cardinalities', 
   await assert.rejects(adapter.dispatch('questionContinue',{sessionId:'parent-1',callId:'call-1',answers}),/DSH_QUESTION_UNKNOWN/);
   assert.equal(answered,1);
   await assert.rejects(adapter.dispatch('questionAnswer',{eventId:'not-pending',answers}),/DSH_QUESTION_UNKNOWN/);
+});
+
+
+test('DSH project operations use the native workspace ID, never a Codex project or client path', async()=>{
+  const workspaceId='12345678-1234-1234-1234-123456789abc', projectId='dsh-'+workspaceId;
+  const workspace={workspaceId,path:'C:/repo',title:'Repo',sessionIds:[]};
+  const calls=[];
+  const peer={first:async()=>({type:'baseline',value:{items:[workspace]}}),call:async(method,args)=>{
+    calls.push([method,args]);
+    if(method==='workspace/create')return {workspace,created:true};
+    if(method==='workspace/rename')return {workspace:{...workspace,title:args.request.title}};
+    if(method==='workspace/delete')return {deleted:true};
+    if(method==='session/create')return {sessionId:'session-1'};
+    throw Error(method);
+  }};
+  const adapter=new DshAgentConnection(peer,{send(){},directories:{list:async()=>({directories:[]}),resolve:async()=>workspace.path},home:'unused'});
+  assert.equal(validDshRequest({id:1,method:'create',params:{projectId:workspaceId}}),false);
+  assert.equal(validDshRequest({id:1,method:'create',params:{projectId}}),true);
+  assert.equal(validDshRequest({id:1,method:'projectCreate',params:{name:'Repo',locator:'C:/repo'}}),false);
+  assert.deepEqual(await adapter.dispatch('projectCreate',{name:'Repo',locator:'r0/Repo'}),{project:{id:projectId,name:'Repo'}});
+  await adapter.dispatch('create',{projectId});
+  assert.deepEqual(calls.at(-1),['session/create',{request:{workspaceId}}]);
+  await adapter.dispatch('projectRename',{projectId,name:'Changed'});
+  assert.deepEqual(calls.at(-1),['workspace/rename',{request:{workspaceId,title:'Changed'}}]);
+  await adapter.dispatch('projectDelete',{projectId});
+  assert.deepEqual(calls.at(-1),['workspace/delete',{request:{workspaceId}}]);
+  await assert.rejects(adapter.dispatch('create',{projectId:'dsh-00000000-0000-0000-0000-000000000000'}),/DSH_PROJECT_NOT_FOUND/);
 });

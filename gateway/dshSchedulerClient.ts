@@ -5,14 +5,14 @@ import type { SchedulerRunCallbacks } from './schedulerRunner.js';
 
 /** The Gateway retains all task state. Only a local bearer-authenticated bridge
  * may access the independently owned DSH Web Host. Never retry a submitted run. */
-export async function callDshScheduler(port:4190|4191,stateDirectory:string,task:Task,cwd:string,
+export async function callDshScheduler(port:4190|4191,stateDirectory:string,task:Task,
   action:'check'|'run',callbacks?:SchedulerRunCallbacks):Promise<void>{
   const token=readFileSync(resolve(stateDirectory,'reminder-feed-token'),'utf8').trim();
   if(!/^[a-f0-9]{64}$/.test(token))throw Error('DSH_SCHEDULE_TOKEN_INVALID');
   const response=await fetch('http://127.0.0.1:'+port+'/internal/dsh-schedule',{
     method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},
     redirect:'error',
-    body:JSON.stringify({action,cwd,prompt:task.prompt,threadId:task.conversationMode==='resume'?task.threadId:null,
+    body:JSON.stringify({action,projectId:task.projectId,taskId:task.id,workspaceMode:task.workspaceMode,prompt:task.prompt,threadId:task.conversationMode==='resume'?task.threadId:null,
       model:task.model,effort:task.effort,permissionMode:task.permissionMode,timeZone:task.timeZone}),
     signal:AbortSignal.timeout(action==='check'?120000:33*60000),
   });

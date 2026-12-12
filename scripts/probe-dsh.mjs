@@ -11,14 +11,14 @@ const dir = resolve('.tmp', 'dsh-probes');
 await mkdir(dir, { recursive: true });
 const root = await mkdtemp(join(dir, 'run-'));
 const start = Date.now();
-const host = new DshHost({ root, prepare: () => selectedRuntime(process.cwd(), 'dsh'),
+const host = new DshHost({ root, prepare: () => selectedRuntime(resolve(process.argv[2] ?? process.cwd()), 'dsh'),
   progress: e => console.log('DSH', e.phase, e.version, Date.now() - start, 'ms') });
 host.home = join(root, 'DshHome');
 let connection;
 let monitor;
 try {
   const peer = await host.connect();
-  connection = new DshAgentConnection(peer, { send() {}, resolveProject: async () => root, home: host.home,hostId:'6v' });
+  connection = new DshAgentConnection(peer, { send() {}, directories:{resolve:async()=>root,list:async()=>({directories:[]})}, home: host.home,hostId:'6v' });
   await connection.start();
   console.log('Native host and authenticated event stream ready');
   const pluginCatalog=await connection.dispatch('pluginManage',{action:'list'});
@@ -30,7 +30,13 @@ try {
   assert.ok(permissions.options.some(x => x.value === 'workspace-write'));
   const models = await connection.dispatch('models', {});
   assert.ok(Array.isArray(models.groups));
-  const created = await connection.dispatch('create', { projectId:'probe-project' });
+  const project = await connection.dispatch('projectCreate',{locator:'r0',name:'Native workspace probe'});
+  const projectId=project.project.id;
+  const created = await connection.dispatch('create', { projectId });
+  const listed=await connection.dispatch('list',{});
+  assert.ok(listed.workspaces.items.some(w=>'dsh-'+w.workspaceId===projectId&&w.sessionIds.includes(created.sessionId)));
+  const projectRename=await connection.dispatch('projectRename',{projectId,name:'Renamed native workspace'});
+  assert.equal(projectRename.workspace.title,'Renamed native workspace');
   const sessionId = created.sessionId;
   const snap = await connection.dispatch('follow', { sessionId });
   assert.equal(snap.header.id, sessionId);
@@ -76,7 +82,9 @@ try {
   await monitor.scan(await monitor.connect(),sessionId,monitor.state.since);
   assert.ok(Number.isSafeInteger(monitor.state.cursors[sessionId]));
   console.log('Independent read-only completion monitor connected and scanned a native journal');
-  console.log('Native session creation, follow, rename, permission, upload, archive verified');
+  assert.equal((await connection.dispatch('projectDelete',{projectId})).deleted,true);
+  assert.ok((await connection.dispatch('list',{})).sessions.items.some(s=>s.sessionId===sessionId));
+  console.log('Native workspace CRUD, membership, session retention and session actions verified');
 } finally {
   await monitor?.stop();
   connection?.close();

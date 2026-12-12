@@ -5,7 +5,7 @@ An unofficial self-hosted Android and browser client for Codex App Server and De
 ## Features
 
 - One responsive React interface for browser and Android WebView.
-- Native projects and conversations across registered hosts; each project and thread displays its owning device and Harness.
+- Independent native Codex projects and DSH workspaces across registered hosts; each project and conversation displays its owning device and Harness. Matching directories do not combine projects.
 - Streaming turns, tool activity, elapsed time, approvals, questions, model and permission selection, goals, side chats and compaction.
 - Conversation search, titles, pins, completion markers, file/image attachments, private file previews and inline Visualize.
 - Scheduled tasks with offline synchronization, model-free reminders, notifications and Codex quota protection.
