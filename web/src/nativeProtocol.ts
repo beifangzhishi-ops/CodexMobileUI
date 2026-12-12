@@ -93,7 +93,7 @@ export function parseThreads(data: unknown, hostId: HostId, archived = false): C
     const preview = rawPreview.startsWith('# Files mentioned by the user:')
       ? display?.files.length ? display.content : ''
       : /^请查看我附带的图片[。]?$/.test(rawPreview.trim()) ? '' : rawPreview;
-    return [{ id: text(thread.id), hostId, project: text(thread.projectId) || null,
+    return [{ id: text(thread.id), hostId, backend: 'codex', project: text(thread.projectId) || null,
       cwd: text(thread.cwd) || null,
       title: text(thread.name) || text(thread.title) || threadPreviewTitle(preview),
       model: text(thread.model) || null, reasoningEffort: text(thread.reasoningEffort) || null,

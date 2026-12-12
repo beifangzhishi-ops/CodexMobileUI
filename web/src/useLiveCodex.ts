@@ -876,7 +876,7 @@ export function useLiveCodex() {
         });
       }
       setConversations((current) => current.some((c) => c.id === id && c.hostId === hostId) ? current : [{
-        id, hostId, project: projectId, archived: false,
+        id, hostId, backend: 'codex', project: projectId, archived: false,
         model: nativeModel?.id ?? null, reasoningEffort: options.effort || nativeModel?.defaultEffort || null,
         title: threadPreviewTitle(goalOnly ? options.goal! : messageText),
         status: 'idle', running: false, activeTurnId: null, localCreated: true,
@@ -1002,7 +1002,7 @@ export function useLiveCodex() {
     const newId = fork.id;
     if (!newId || newId === threadId) throw Error('FORK_NOT_CONFIRMED');
     setConversations((all) => all.some((c) => c.id === newId && c.hostId === hostId) ? all : [{
-      id: newId, hostId, project: fork.projectId || original.project,
+      id: newId, hostId, backend: 'codex', project: fork.projectId || original.project,
       title: fork.name || original.title, status: 'idle', running: false,
       activeTurnId: null, localCreated: true, updatedAt: Date.now(), messages: [],
     }, ...all]);

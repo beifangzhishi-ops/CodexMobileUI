@@ -3,8 +3,7 @@ import type { Conversation, HostId, Message } from './types';
 import type { NativeProject } from './nativeProtocol';
 import type { ContextWindowUsage } from '../../shared/contextUsage';
 
-export type AgentBackend = 'codex' | 'dsh';
-export const isDshSession = (id: string | null | undefined) => !!id && /^session-[0-9a-f-]{36}$/i.test(id);
+const validDshSessionId = (id: string) => /^session-[0-9a-f-]{36}$/i.test(id);
 const array = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
 const str = (v: unknown) => typeof v === 'string' ? v : '';
 const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : undefined;
@@ -51,7 +50,7 @@ export function dshConversations(raw: unknown, hostId: HostId): Conversation[] {
   }
   return array(obj(response.sessions).items).flatMap(row => {
     const r = obj(row), id = str(r.sessionId), values = obj(obj(r.projections).values);
-    if (!isDshSession(id) || r.origin === 'subagent') return [];
+    if (!validDshSessionId(id) || r.origin === 'subagent') return [];
     const running = r.running === true;
     return [{ id, hostId, backend:'dsh' as const, project: memberships.get(id) ?? null, cwd:str(r.cwd)||str(values.workingDirectory)||null,
       title:str(values.title)||'DSH 新对话', ...selection(values), updatedAt:n(r.updatedAt)??0,
@@ -60,6 +59,9 @@ export function dshConversations(raw: unknown, hostId: HostId): Conversation[] {
 }
 export type DshJournal = { records: Record<string, unknown>[]; cursor: number; hasMore: boolean;
   projections: Record<string, unknown>; attempt: { id:string; turn:number; step:number; revision:number; nextIndex:number; chunks:unknown[] } | null };
+// A live append knows its immediate predecessor; full snapshots and prepended
+// pages deliberately have no predecessor and rebuild the canonical projection.
+const recordParents = new WeakMap<DshJournal['records'], DshJournal['records']>();
 export function dshSnapshot(value: unknown): DshJournal {
   const v = obj(value), a = obj(obj(v.assistantStream).activeAttempt);
   return { records:array(v.records).map(r=>obj(obj(r).event)).filter(e=>n(e.seq)!==undefined), cursor:n(v.cursor)??-1,
@@ -74,7 +76,9 @@ export function dshFrame(journal: DshJournal, value: unknown): DshJournal {
     const a=journal.attempt;
     const d=obj(event.data);
     const settle=a && ['assistant/message','assistant/attempt'].includes(str(event.type)) && d.turn===a.turn && d.step===a.step;
-    return {...journal, cursor:seq, records:[...journal.records,event], attempt:settle?null:a};
+    const records = [...journal.records,event];
+    if (canonicalHistory.has(journal.records)) recordParents.set(records, journal.records);
+    return {...journal, cursor:seq, records, attempt:settle?null:a};
   }
   if(v.type==='assistant-stream'){
     const f=obj(v.frame), id=str(f.attemptId);
@@ -111,12 +115,17 @@ function liveBlocks(chunks: unknown[]): unknown[] {
   }
   return blocks.filter(Boolean);
 }
-/** Native journal events, not fabricated Codex items. Use stable event sequence identities. */
-export function dshHistory(journal: DshJournal): { messages:Message[]; running:boolean; activeTurnId:string|null; runningSinceMs:number|null } {
-  let turn=0, activeTurnId:string|null=null, runningSinceMs:number|null=null;
-  const messages:Message[]=[];
-  const tools=new Map<string,number>();
-  for(const e of journal.records){
+type CanonicalHistory = { turn:number; activeTurnId:string|null; runningSinceMs:number|null; messages:Message[]; tools:Map<string,number> };
+const canonicalHistory = new WeakMap<DshJournal['records'], CanonicalHistory>();
+function projectRecords(records: DshJournal['records']): CanonicalHistory {
+  const cached=canonicalHistory.get(records);
+  if(cached)return cached;
+  const parent=recordParents.get(records), previous=parent&&canonicalHistory.get(parent);
+  let turn=previous?.turn??0, activeTurnId=previous?.activeTurnId??null, runningSinceMs=previous?.runningSinceMs??null;
+  const messages:Message[]=previous?[...previous.messages]:[];
+  let tools=previous?.tools??new Map<string,number>();
+  for(let offset=previous?parent!.length:0;offset<records.length;offset++){
+    const e=records[offset];
     const d=obj(e.data), type=str(e.type), seq=n(e.seq), time=n(e.time);
     if(seq===undefined)continue;
     const turnId='dsh-turn-'+(n(d.turn)??turn), id='dsh-event-'+seq;
@@ -124,10 +133,12 @@ export function dshHistory(journal: DshJournal): { messages:Message[]; running:b
     if(type==='turn/end'){
       const reason=obj(d.reason), kind=str(reason.kind)||str(d.reason);
       const status=['error','failed'].includes(kind)?'failed':['cancelled','interrupted','aborted'].includes(kind)?'interrupted':'completed';
-      for(const m of messages)if(m.turnId===turnId){m.turnStatus=status;m.complete=true;}
-      // Retain the native inclusive end sequence for Fork, independent of display position.
-      const last=[...messages].reverse().find(m=>m.turnId===turnId);
-      if(last)last.nativeEndSeq=seq;
+      let last=true;
+      // Replace only this turn's objects; a previous rendered snapshot is immutable.
+      for(let i=messages.length-1;i>=0;i--){
+        const m=messages[i];if(m.turnId!==turnId)continue;
+        messages[i]={...m,turnStatus:status,complete:true,...(last?{nativeEndSeq:seq}:{})};last=false;
+      }
       activeTurnId=null;runningSinceMs=null;
       if(status==='failed')messages.push({id,role:'assistant',content:str(reason.message)||str(reason.error)||'DSH turn failed',kind:'turnError',turnId,turnStatus:status,complete:true,timestampMs:time,nativeEndSeq:seq});
       continue;
@@ -145,7 +156,7 @@ export function dshHistory(journal: DshJournal): { messages:Message[]; running:b
       messages.push(...renderBlocks(array(obj(d.message).content),str(obj(d.message).id)||id,turnId,time,true));
     }else if(type==='tool/call'){
       const call=str(d.callId);
-      if(call)tools.set(call,messages.length);
+      if(call){if(tools===previous?.tools)tools=new Map(tools);tools.set(call,messages.length);}
       messages.push({id,role:'assistant',kind:'tool',activityType:'dynamicToolCall',title:str(d.name)||'Tool',toolName:str(d.name),
         content:str(d.name)||'Tool',detail:typeof d.arguments==='string'?d.arguments:JSON.stringify(d.arguments??{}),turnId,timestampMs:time,status:'inProgress',complete:false});
     }else if(type==='tool/result'){
@@ -153,9 +164,17 @@ export function dshHistory(journal: DshJournal): { messages:Message[]; running:b
       if(at!==undefined){const old=messages[at];messages[at]={...old,detail:JSON.stringify(d.result??d).slice(0,20000),status:'completed',complete:true};}
     }
   }
+  const state={turn,activeTurnId,runningSinceMs,messages,tools};
+  canonicalHistory.set(records,state);
+  recordParents.delete(records);
+  return state;
+}
+/** Native journal events, not fabricated Codex items. Streaming chunks reuse the canonical history. */
+export function dshHistory(journal: DshJournal): { messages:Message[]; running:boolean; activeTurnId:string|null; runningSinceMs:number|null } {
+  const {messages,activeTurnId,runningSinceMs}=projectRecords(journal.records);
   const a=journal.attempt;
-  if(a)messages.push(...renderBlocks(liveBlocks(a.chunks),'dsh-live-'+a.id,'dsh-turn-'+a.turn,undefined,false));
-  return {messages,running:activeTurnId!==null,activeTurnId,runningSinceMs};
+  const live=a?renderBlocks(liveBlocks(a.chunks),'dsh-live-'+a.id,'dsh-turn-'+a.turn,undefined,false):[];
+  return {messages:live.length?[...messages,...live]:messages,running:activeTurnId!==null,activeTurnId,runningSinceMs};
 }
 export function dshContext(values:Record<string,unknown>):ContextWindowUsage|null{
   const p=obj(values.contextPressure),used=n(p.pressureTokens)??n(p.projectedTokens),capacity=n(p.contextWindow);

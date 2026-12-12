@@ -48,3 +48,47 @@ test('DSH projects and session membership come only from native workspace record
   assert.equal(dshConversations(raw,'6v')[0].project,'dsh-'+workspaceId);
   assert.equal(dshConversations(raw,'6v')[1].project,null);
 });
+
+test('streaming reuses canonical messages; settling a turn does not mutate old snapshots',()=>{
+  let journal=snapshot([start,user(1,'user','first'),assistant]);
+  const initial=dshHistory(journal);
+  const stream=frame=>({type:'assistant-stream',frame});
+  journal=dshFrame(journal,stream({type:'start',attemptId:'a',turn:1,step:2,revision:1}));
+  journal=dshFrame(journal,stream({type:'chunk',attemptId:'a',revision:1,index:0,chunk:{type:'block-start',index:0,blockType:'text'}}));
+  journal=dshFrame(journal,stream({type:'chunk',attemptId:'a',revision:1,index:1,chunk:{type:'text-delta',index:0,text:'a'}}));
+  const partial=dshHistory(journal);
+  journal=dshFrame(journal,stream({type:'chunk',attemptId:'a',revision:1,index:2,chunk:{type:'text-delta',index:0,text:'b'}}));
+  const next=dshHistory(journal);
+  assert.equal(partial.messages[0],initial.messages[0]);
+  assert.equal(next.messages[1],initial.messages[1]);
+  assert.equal(partial.messages.at(-1).content,'a');
+  assert.equal(next.messages.at(-1).content,'ab');
+  journal=dshFrame(journal,record({type:'assistant/message',seq:6,data:{turn:1,step:2,message:{id:'settled',content:[{type:'text',text:'ab'}]}}}));
+  const settled=dshHistory(journal);
+  assert.equal(settled.messages[0],initial.messages[0]);
+  journal=dshFrame(journal,record({...end,seq:7}));
+  const completed=dshHistory(journal);
+  assert.equal(initial.messages[0].turnStatus,undefined);
+  assert.equal(settled.messages.at(-1).nativeEndSeq,undefined);
+  assert.equal(completed.messages.at(-1).nativeEndSeq,7);
+  assert.equal(completed.running,false);
+  // A full replay of the same journal must be identical to the incremental path.
+  assert.deepEqual(completed,dshHistory({...journal,records:[...journal.records]}));
+});
+
+test('incremental tool result and prepended pages preserve full replay semantics',()=>{
+  const call={type:'tool/call',seq:2,data:{turn:1,callId:'c',name:'read',arguments:{file:'x'}}};
+  const result={type:'tool/result',seq:3,data:{turn:1,callId:'c',result:'ok'}};
+  let journal=snapshot([start,user(1,'user','first'),call]);
+  const pending=dshHistory(journal);
+  journal=dshFrame(journal,record(result));
+  const finished=dshHistory(journal);
+  assert.equal(pending.messages.at(-1).status,'inProgress');
+  assert.equal(finished.messages.at(-1).status,'completed');
+  assert.equal(pending.messages[0],finished.messages[0]);
+  assert.deepEqual(finished,dshHistory({...journal,records:[...journal.records]}));
+  const recent=snapshot([call,result]);
+  dshHistory(recent);
+  const paged={...recent,records:[start,user(1,'user','first'),...recent.records]};
+  assert.deepEqual(dshHistory(paged),finished);
+});

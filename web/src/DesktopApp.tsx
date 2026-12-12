@@ -10,7 +10,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { validHostId } from './types';
-import type { Conversation, HostId } from './types';
+import type { AgentBackend, Conversation, HostId } from './types';
 import { obj, type NativeProject } from './nativeProtocol';
 import { fetchSidebarPins, setSidebarPin, parseSidebarPins, type SidebarPin,
   type SidebarPinsSnapshot } from './sidebarPins';
@@ -25,7 +25,7 @@ import {
 } from './sidebarPreferences';
 import { sidebarPullDistance, SIDEBAR_PULL_THRESHOLD } from './sidebarPullRefresh';
 import { useLiveAgents } from './useLiveAgents';
-import { isDshSession, type AgentBackend } from './dshProtocol';
+import { reconcileSidebarConversations, type SidebarConversation } from './sidebarConversationMetadata';
 import { DshChildren } from './DshChildren';
 import { DshQuestionPanel, type DshAnswer } from './DshQuestionPanel';
 import { ApprovalStack } from './ApprovalCard';
@@ -82,7 +82,6 @@ type InlineRename = {
 type IconProps = { size?: number; className?: string };
 type PastedImage = { id: string; file: File; url: string };
 type PastedDocument = { id: string; file: File };
-type SidebarConversation = Pick<Conversation, 'id' | 'hostId' | 'title' | 'status' | 'project' | 'archived' | 'updatedAt'>;
 type ContextMenu = ContextTarget & { x: number; y: number; page: 'main' | 'projects' };
 type RenameTarget = { kind: 'thread' | 'project'; hostId: HostId; id: string; original: string };
 type ChatFind = { key: string; query: string; current: number };
@@ -371,7 +370,7 @@ export default function DesktopApp() {
   const browserNotifications = useBrowserNotifications(view === 'chat' && active
     ? { hostId: active.hostId, threadId: active.id } : null);
   const currentHost = active?.hostId ?? newHost;
-  const currentBackend = active ? (isDshSession(active.id) ? 'dsh' : 'codex') : newBackend;
+  const currentBackend = active?.backend ?? newBackend;
   const dshActive = currentBackend === 'dsh';
   const liveQuestions=Object.entries(live.dsh.questions).map(([key,q])=>({...q,key}));
   const continuedQuestions=Object.entries(live.dsh.projections).flatMap(([key,v])=>{
@@ -618,11 +617,12 @@ export default function DesktopApp() {
   // Streamed message deltas change Conversation.messages many times per second, but
   // the sidebar only needs metadata. Keep its sorting inputs stable until that
   // metadata actually changes (including status, title and recency updates).
-  const sidebarSignature = JSON.stringify(conversations.filter((item) => !item.attachedToThreadId).map(({ id, hostId, title, status, project, archived, updatedAt }) =>
-    [id, hostId, title, status, project, archived, updatedAt]));
-  const sidebarConversations = useMemo<SidebarConversation[]>(() => conversations.filter((item) => !item.attachedToThreadId).map(({
-    id, hostId, title, status, project, archived, updatedAt,
-  }) => ({ id, hostId, title, status, project, archived, updatedAt })), [sidebarSignature]);
+  const sidebarMetadata = useRef<SidebarConversation[]>([]);
+  const sidebarConversations = useMemo(() => {
+    const next = reconcileSidebarConversations(sidebarMetadata.current, conversations);
+    sidebarMetadata.current = next;
+    return next;
+  }, [conversations]);
   const recents = useMemo(() => [...sidebarConversations].filter((item) =>
     (hostFilter === 'all' || item.hostId === hostFilter) &&
     Boolean(item.archived) === showArchived &&
@@ -642,7 +642,7 @@ export default function DesktopApp() {
   const disconnectedSearchHosts = hosts.filter(({ id }) => live.status[id] !== 'online');
   const searchConnected = disconnectedSearchHosts.length < hosts.length||Object.values(live.dsh.status).includes('online');
   const searchResults = !searchOpen || !searchConnected ? [] : searchTerm ? threadSearch.hits : conversations
-    .filter((item) => !item.archived && (isDshSession(item.id)?live.dsh.status:live.status)[item.hostId] === 'online')
+    .filter((item) => !item.archived && (item.backend === 'dsh' ? live.dsh.status : live.status)[item.hostId] === 'online')
     .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 25)
     .map((conversation) => ({ conversation, snippet: undefined }));
   // Compute completed-turn actions once per message snapshot, rather than
@@ -688,7 +688,7 @@ export default function DesktopApp() {
     if (!target || !conversations.some((c) => c.hostId === target.hostId && c.id === target.id)) return;
     pendingDeepLink.current = null;
     chooseConversation(target.hostId, target.id);
-  }, [sidebarSignature]);
+  }, [sidebarConversations]);
   useEffect(() => {
   }, []);
   useEffect(() => {
@@ -715,7 +715,7 @@ export default function DesktopApp() {
     };
     window.addEventListener('codexmobileui:open-thread', open);
     return () => window.removeEventListener('codexmobileui:open-thread', open);
-  }, [sidebarSignature]);
+  }, [sidebarConversations]);
   useEffect(() => {
     const open = (event: Event) => {
       const target = (event as CustomEvent).detail;
@@ -1025,7 +1025,7 @@ export default function DesktopApp() {
     const item = conversations.find((c) => c.hostId === hostId && c.id === id) ?? searchHit;
     if (!item) return;
     navigationKey.current = 'thread:' + conversationKey(hostId, id);
-    setNewBackend(isDshSession(id) ? 'dsh' : 'codex');
+    setNewBackend(item.backend);
     setActiveId(conversationKey(hostId, id)); setNewHost(item.hostId); setNewProject(item.project);
     setSidePanelFor((old) => old === conversationKey(hostId, id) ? old : null);
     setUnreadThreads((old) => {
@@ -1347,6 +1347,7 @@ export default function DesktopApp() {
           'PATH_RESOLVE_UNCONFIRMED', 'PATH_RESOLVE_FAILED',
           'PERMISSION_NOT_ALLOWED', 'MODEL_NOT_AVAILABLE', 'EFFORT_NOT_AVAILABLE', 'RPC_NOT_ALLOWED', 'PROJECT_AGENT_MISMATCH', 'PROJECT_UNAVAILABLE', 'PROJECT_ROOT_UNAVAILABLE',
           'PLAN_MODEL_UNAVAILABLE', 'IMAGE_REQUEST_REJECTED', 'IMAGE_UPLOAD_OFFSET_MISMATCH', 'ATTACHMENT_CONNECTION_LOST',
+          'AGENT_IDENTITY_UNKNOWN', 'AGENT_IDENTITY_AMBIGUOUS',
         ].includes(error.message));
         if (controller.signal.aborted) {
           setOptimisticSubmissions((old) => old.filter((item) => item.id !== localId));
@@ -1527,7 +1528,7 @@ export default function DesktopApp() {
             }}
             onBlur={(event) => saveInlineRename(item, location, event.currentTarget.value)} />
         </span>
-        <span className="conversation-end"><span className="conversation-host">{item.hostId} · {isDshSession(item.id) ? 'DSH' : 'Codex'}</span>
+        <span className="conversation-end"><span className="conversation-host">{item.hostId} · {item.backend === 'dsh' ? 'DSH' : 'Codex'}</span>
           {inlineRename.saving ? <RefreshCw className="conversation-rename-spinner" size={13} aria-label="正在保存标题" /> :
             <StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} />}
         </span>
@@ -1539,7 +1540,7 @@ export default function DesktopApp() {
         }}>{item.title}</span>
         <span className="conversation-end">
           {waitingLabel && <span className="approval-row-mark" role="img" title={waitingLabel} aria-label={waitingLabel}><ShieldCheck size={14}/></span>}
-          <span className="conversation-host">{item.hostId} · {isDshSession(item.id) ? 'DSH' : 'Codex'}</span>
+          <span className="conversation-host">{item.hostId} · {item.backend === 'dsh' ? 'DSH' : 'Codex'}</span>
           <StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} />
         </span>
       </button>}
@@ -1892,13 +1893,12 @@ export default function DesktopApp() {
           dshModels={live.dsh.models}
           dshStatus={live.dsh.status}
           onOpenThread={(targetHost, threadId) => {
-            void live.refresh(targetHost).then(() => live.select(targetHost, threadId))
-              .then(() => {
-                setActiveId(conversationKey(targetHost, threadId));
-                setNewHost(targetHost);
-                setView('chat');
-                closeOnMobile();
-              }).catch(() => setNotice('无法打开任务对话，请刷新列表后重试'));
+            if (conversations.some(c => c.hostId === targetHost && c.id === threadId)) {
+              chooseConversation(targetHost, threadId);
+              return;
+            }
+            pendingDeepLink.current = { hostId: targetHost, id: threadId };
+            void live.refresh(targetHost).catch(() => setNotice('无法刷新任务对话，请重试'));
           }}
           onNewChat={() => createNewChat()}/> :
         <div className={'chat-region' + (active ? ' has-conversation' : ' is-landing')}>
@@ -2358,7 +2358,7 @@ export default function DesktopApp() {
           </>}
           {searchResults.map(({ conversation: item, snippet }) => <button className="search-result"
             key={conversationKey(item.hostId,item.id)} onClick={() => chooseConversation(item.hostId, item.id, item)}>
-            <FileText size={19}/><span><strong>{item.title}</strong>{snippet && <small>{snippet}</small>}<small>{item.hostId} · {isDshSession(item.id) ? 'DSH' : 'Codex'} · {getProjectName(item.project, item.hostId) ?? '无项目'} · {dateLabel(item.updatedAt)}</small></span><ChevronRight size={17}/>
+            <FileText size={19}/><span><strong>{item.title}</strong>{snippet && <small>{snippet}</small>}<small>{item.hostId} · {item.backend === 'dsh' ? 'DSH' : 'Codex'} · {getProjectName(item.project, item.hostId) ?? '无项目'} · {dateLabel(item.updatedAt)}</small></span><ChevronRight size={17}/>
           </button>)}
           {threadSearch.bodyUnavailable && <p className="search-empty" role="status">DSH 正文索引不可用，当前仅搜索标题</p>}
           {threadSearch.truncated && <p className="search-empty">DSH 结果已达上限，请缩小关键词</p>}
@@ -2417,7 +2417,7 @@ export default function DesktopApp() {
             '标为已读' : '标为未读', unreadThreads[conversationKey(contextThread.hostId, contextThread.id)] ?
               Eye : EyeOff, () => markUnread(contextThread.hostId, contextThread.id,
                 !unreadThreads[conversationKey(contextThread.hostId, contextThread.id)]))}
-          {!isDshSession(contextThread.id) && <button role="menuitem" disabled={contextBusy}
+          {contextThread.backend === 'codex' && <button role="menuitem" disabled={contextBusy}
             onClick={() => setContextMenu((old) => old ? { ...old, page: 'projects' } : old)}>
             <FolderInput size={16}/><span>移动到项目</span><ChevronRight size={16} className="context-menu-check"/>
           </button>}
@@ -2446,7 +2446,7 @@ export default function DesktopApp() {
           <div className="context-menu-separator"/>
           {contextOption(contextThread.archived ? '取消归档' : '归档', Archive,
             () => void modifyThread(contextThread, 'archive'))}
-          {!isDshSession(contextThread.id) && contextOption('删除对话', Trash2, () => void modifyThread(contextThread, 'delete'),
+          {contextThread.backend === 'codex' && contextOption('删除对话', Trash2, () => void modifyThread(contextThread, 'delete'),
             false, true)}
         </> : contextProject ? <>
           <div className="context-menu-caption">{contextProject.name}</div>

@@ -3,6 +3,8 @@ export type Host = { id: HostId; displayName: string };
 export const validHostId = (id: unknown): id is HostId =>
   typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(id) && !['all', 'constructor', 'prototype'].includes(id);
 export type HostFilter = HostId | 'all';
+export type AgentBackend = 'codex' | 'dsh';
+export type ConversationRef = { hostId: HostId; backend: AgentBackend; id: string };
 export type ConversationStatus = 'idle' | 'running' | 'unread';
 export type Role = 'user' | 'assistant';
 
@@ -42,10 +44,7 @@ export type Message = {
   activity?: { title: string; lines: string[] };
 };
 
-export type Conversation = {
-  backend?: 'codex' | 'dsh';
-  id: string;
-  hostId: HostId;
+export type Conversation = ConversationRef & {
   project: string | null;
   /** Native thread working directory, when provided by thread/list. */
   cwd?: string | null;

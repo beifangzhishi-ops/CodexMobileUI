@@ -96,7 +96,7 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
         setDraft(keyFor(id), draft);
         setDraft(draftKey, '', draft);
       }
-      await live.send(hostId, id, source.project, value, { pathHosts });
+      await live.sendSideChat(hostId, id, source.project, value, { pathHosts });
       setDraft(keyFor(id), '', draft);
     } catch (e) {
       const ambiguous = /UNCONFIRMED|TIMEOUT|DISCONNECTED/i.test(String(e));
