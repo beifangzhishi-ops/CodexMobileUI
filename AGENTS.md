@@ -28,7 +28,7 @@
 ## DSH integration
 
 - DSH uses its own MobileUI-owned DshHome and agents directory and the official npm Web profile; never copy account credentials or mutate unrelated homes. Bind native Web Host to loopback and keep its token private.
-- In conversation lists and search results, keep titles unprefixed and display the Harness type (Codex or DSH) alongside the host metadata. Within a host-scoped project list, display the Harness type alone.
+- In conversation lists and search results, keep titles unprefixed and display the Harness type (Codex or DSH) alongside the host metadata. Always display both device name and Harness type in conversation rows, including within independent Agent projects and workbench projects.
 - Preserve backend and host identity throughout chat, file publication, notifications, settings and tasks. DSH projects use the verified first directory; tasks reuse the existing Gateway task store and explicit backend dispatch. DSH has no Codex quota or permanent-delete controls.
 - Project DSH user transcript bubbles only from native user/message events whose source.kind is user; retain context events in the journal for native cursors and turn boundaries. Never filter user-authored text by content.
 - Use native DSH input parts and Skill syntax. Only durable native assistant text can authorize explicit file links. YAML editing is limited to the dedicated profile patch with revision checks. No MobileUI login or credential editor.

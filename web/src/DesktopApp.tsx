@@ -1539,7 +1539,7 @@ export default function DesktopApp() {
         requestAnimationFrame(() => inlineRenameInputRef.current?.focus());
       }).finally(() => { inlineRenameBusy.current = false; });
   }
-  function conversationRow(item: SidebarConversation, nested = false, location: RenameLocation = 'recent', showHost = !nested) {
+  function conversationRow(item: SidebarConversation, nested = false, location: RenameLocation = 'recent') {
     const key = conversationKey(item.hostId, item.id);
     const pinned = pinnedIds.includes(key);
     const completed = completedThreadIds.includes(key);
@@ -1578,7 +1578,7 @@ export default function DesktopApp() {
             }}
             onBlur={(event) => saveInlineRename(item, location, event.currentTarget.value)} />
         </span>
-        <span className="conversation-end"><span className="conversation-host">{showHost && <>{item.hostId} · </>}{isDshSession(item.id) ? 'DSH' : 'Codex'}</span>
+        <span className="conversation-end"><span className="conversation-host">{item.hostId} · {isDshSession(item.id) ? 'DSH' : 'Codex'}</span>
           {inlineRename.saving ? <RefreshCw className="conversation-rename-spinner" size={13} aria-label="正在保存标题" /> :
             <StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} />}
         </span>
@@ -1588,7 +1588,7 @@ export default function DesktopApp() {
         <span className="conversation-name" onDoubleClick={(event) => {
           event.preventDefault(); event.stopPropagation(); beginInlineRename(item, location);
         }}>{item.title}</span>
-        <span className="conversation-end"><span className="conversation-host">{showHost && <>{item.hostId} · </>}{isDshSession(item.id) ? 'DSH' : 'Codex'}</span><StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} /></span>
+        <span className="conversation-end"><span className="conversation-host">{item.hostId} · {isDshSession(item.id) ? 'DSH' : 'Codex'}</span><StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} /></span>
       </button>}
       <div className="conversation-row-actions">
         <button className={'row-pin' + (pinned ? ' is-pinned' : '')} title={pinned ? '取消置顶对话' : '置顶对话'}
@@ -1614,9 +1614,9 @@ export default function DesktopApp() {
     if(!target){setWorkbenchSettings(p.id);return;}
     launchWorkbench(p,target);
   }
-  function sharedProjectRow({ key, name, pin, pinned, children, onNew, showHost }: {
+  function sharedProjectRow({ key, name, pin, pinned, children, onNew }: {
     key: string; name: string; pin: SidebarPin; pinned: boolean; children: SidebarConversation[];
-    onNew: () => void; showHost: boolean;
+    onNew: () => void;
   }) {
     const expanded = openedProjects.includes(key);
     const threadLimit = projectThreadLimits[key] ?? PROJECT_THREAD_PREVIEW_LIMIT;
@@ -1638,7 +1638,7 @@ export default function DesktopApp() {
           aria-label={'在 ' + name + ' 新建聊天'} onClick={onNew}><Plus size={17}/></button>
       </div>
       {expanded && <div className="nested-conversations">{children.length ? <>
-        {visibleChildren.map(item => conversationRow(item, true, 'project', showHost))}
+        {visibleChildren.map(item => conversationRow(item, true, 'project'))}
         {children.length > threadLimit && <button className="project-thread-toggle"
           onClick={() => setProjectThreadLimits(current => ({
             ...current, [key]: nextProjectThreadLimit(current[key] ?? PROJECT_THREAD_PREVIEW_LIMIT, children.length),
@@ -1653,7 +1653,7 @@ export default function DesktopApp() {
       belongs(p,item.hostId,item.project,isDshSession(item.id)?'dsh':'codex'));
     return sharedProjectRow({ key: 'workbench:' + p.id, name: p.name,
       pin: { type: 'workbench', hostId: '6v', id: p.id }, pinned: pinnedWorkbenchIds.includes(p.id),
-      children, onNew: () => startWorkbench(p), showHost: true });
+      children, onNew: () => startWorkbench(p) });
   }
   function launchIndependentProject(project: NativeProject) {
     const available = independentAgents(project);
@@ -1668,7 +1668,7 @@ export default function DesktopApp() {
       !pinnedIds.includes(conversationKey(item.hostId,item.id)));
     return sharedProjectRow({ key, name: project.name+(project.agent?' · '+(project.agent==='dsh'?'DSH':'Codex'):''),
       pin: { type: 'project', hostId: project.hostId, id: project.id }, pinned: pinnedProjectIds.includes(key),
-      children, onNew: () => launchIndependentProject(project), showHost: false });
+      children, onNew: () => launchIndependentProject(project) });
   }
   function latestForkableTurnId(conversation: Conversation | SidebarConversation | null): string | null {
     if (!conversation || !('messages' in conversation)) return null;

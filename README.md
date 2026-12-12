@@ -735,7 +735,7 @@ The owner's original Desktop environment is needed for work during development. 
 
 ## Workbench projects
 
-Workbench and native projects share the same sidebar row, pin, context menu, new-chat and pagination interactions. Workbench pins are coordinator-owned and follow the selected host membership filter; pinned projects are removed from their original sections.
+Workbench and native projects share the same sidebar row, pin, context menu, new-chat and pagination interactions. Conversation rows in both project types display the device name and Harness together. Workbench pins are coordinator-owned and follow the selected host membership filter; pinned projects are removed from their original sections.
 
 Workbench new-chat opens the last selected linked host, native project and Agent
 directly. Without a remembered selection, it uses the most recent linked
