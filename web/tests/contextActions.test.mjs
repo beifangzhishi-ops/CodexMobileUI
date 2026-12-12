@@ -26,3 +26,8 @@ test('unread client settings reject invalid records', () => {
   assert.deepEqual(readUnreadThreads('{"6v:abc":true,"noha:xyz":false,"bad/host:x":true}'), { '6v:abc': true });
   assert.deepEqual(readUnreadThreads('{malformed'), {});
 });
+
+test('workbench project context targets are coordinator-owned', () => {
+  assert.deepEqual(contextTargetFromAttributes('workbench', '6v', 'wb-1'), {kind: 'workbench', hostId: '6v', id: 'wb-1'});
+  assert.equal(contextTargetFromAttributes('workbench', 'noha', 'wb-1'), null);
+});

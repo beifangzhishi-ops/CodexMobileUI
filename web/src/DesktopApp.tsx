@@ -246,6 +246,7 @@ export default function DesktopApp() {
     .map((pin) => pin.hostId + ':' + pin.id), [sharedPins.items]);
   const pinnedProjectIds = useMemo(() => sharedPins.items.filter((pin) => pin.type === 'project')
     .map((pin) => pin.hostId + ':' + pin.id), [sharedPins.items]);
+  const pinnedWorkbenchIds = useMemo(() => sharedPins.items.filter(pin => pin.type === 'workbench').map(pin => pin.id), [sharedPins.items]);
   const [threadCompletions, setThreadCompletions] =
     useState<ThreadCompletionsSnapshot>(savedThreadCompletions);
   const completionsRevision = useRef(threadCompletions.revision);
@@ -669,6 +670,7 @@ export default function DesktopApp() {
   const pinnedProjects = useMemo(() => projects.filter((item) =>
     !fullyGrouped(item) && pinnedProjectIds.includes(conversationKey(item.hostId, item.id)) &&
     (hostFilter === 'all' || item.hostId === hostFilter)), [projects, pinnedProjectIds, hostFilter, workbench.data.projects]);
+  const visibleWorkbenches = workbench.data.projects.filter(p => hostFilter === 'all' || p.members.some(m => m.hostId === hostFilter));
   const pinnedConversations = useMemo(() => sidebarConversations.filter((item) =>
     pinnedIds.includes(conversationKey(item.hostId, item.id)) && !item.archived &&
     (hostFilter === 'all' || item.hostId === hostFilter))
@@ -1596,69 +1598,64 @@ export default function DesktopApp() {
     if(targets.length===1){launchWorkbench(p,targets[0]);return;}
     setWorkbenchTarget(p.id);
   }
-  function workbenchRow(p:WorkbenchProject){
-    const key='workbench:'+p.id,expanded=openedProjects.includes(key);
-    const children=sidebarConversations.filter(item=>!item.archived&&!pinnedIds.includes(conversationKey(item.hostId,item.id))&&
-      (hostFilter==='all'||item.hostId===hostFilter)&&belongs(p,item.hostId,item.project,isDshSession(item.id)?'dsh':'codex')).sort((a,b)=>b.updatedAt-a.updatedAt);
-    const limit=projectThreadLimits[key]??PROJECT_THREAD_PREVIEW_LIMIT;
+  function sharedProjectRow({ key, name, pin, pinned, children, onNew, showHost }: {
+    key: string; name: string; pin: SidebarPin; pinned: boolean; children: SidebarConversation[];
+    onNew: () => void; showHost: boolean;
+  }) {
+    const expanded = openedProjects.includes(key);
+    const threadLimit = projectThreadLimits[key] ?? PROJECT_THREAD_PREVIEW_LIMIT;
+    const sorted = [...children].sort((a,b) => b.updatedAt-a.updatedAt);
+    const visibleChildren = visibleProjectThreads(sorted, threadLimit);
     return <div className="tree-project" key={key}>
-      <div className="project-line">
-        <button className="project-disclosure" aria-expanded={expanded} onClick={()=>toggleProject(key)}><ChevronRight size={17} className={expanded?'chevron-open':''}/></button>
-        <button className="project-name" onClick={()=>toggleProject(key)}><Folder size={19}/><span>{p.name}</span></button>
-        <button className="project-new" title="项目设置" onClick={()=>setWorkbenchSettings(p.id)}><Settings size={16}/></button>
-        <button className="project-new" title="新建对话" onClick={()=>startWorkbench(p)}><Plus size={17}/></button>
+      <div className="project-line context-press-target" data-context-kind={pin.type}
+        data-context-host={pin.hostId} data-context-id={pin.id}>
+        <button className="project-disclosure" aria-label={(expanded ? '收起 ' : '展开 ') + name}
+          aria-expanded={expanded} onClick={() => toggleProject(key)}>
+          <ChevronRight size={17} className={expanded ? 'chevron-open' : ''}/></button>
+        <button className="project-name" onClick={() => toggleProject(key)}>
+          <Folder size={19}/><span>{name}</span></button>
+        <button className={'row-pin project-pin' + (pinned ? ' is-pinned' : '')}
+          aria-label={(pinned ? '取消置顶 ' : '置顶 ') + name}
+          title={pinned ? '取消置顶项目' : '置顶项目'}
+          onClick={() => { void changePin(pin, !pinned); }}><Pin size={15}/></button>
+        <button className="project-new" title={'在 ' + name + ' 新建聊天'}
+          aria-label={'在 ' + name + ' 新建聊天'} onClick={onNew}><Plus size={17}/></button>
       </div>
-      {expanded&&<div className="nested-conversations">{visibleProjectThreads(children,limit).map(item=>conversationRow(item,true,'project',true))}
-        {children.length>limit&&<button className="project-thread-toggle" onClick={()=>setProjectThreadLimits(old=>({...old,[key]:nextProjectThreadLimit(limit,children.length)}))}>加载更多</button>}
-        {!children.length&&<button className="empty-project" onClick={()=>startWorkbench(p)}>新建项目对话</button>}</div>}
+      {expanded && <div className="nested-conversations">{children.length ? <>
+        {visibleChildren.map(item => conversationRow(item, true, 'project', showHost))}
+        {children.length > threadLimit && <button className="project-thread-toggle"
+          onClick={() => setProjectThreadLimits(current => ({
+            ...current, [key]: nextProjectThreadLimit(current[key] ?? PROJECT_THREAD_PREVIEW_LIMIT, children.length),
+          }))}>加载更多对话</button>}
+      </> : <button className="empty-project" onClick={onNew}>＋ 新建项目聊天</button>}</div>}
     </div>;
   }
-  function launchIndependentProject(project:NativeProject){
-    const available=(['codex','dsh'] as const).filter(b=>!grouped(project.hostId,project.id,b));
-    const backend=available.includes(currentBackend)?currentBackend:available[0];
-    if(!backend)return;
-    if(backend==='dsh')live.enableDsh();
+  function workbenchRow(p: WorkbenchProject) {
+    const children = sidebarConversations.filter(item => !item.archived &&
+      !pinnedIds.includes(conversationKey(item.hostId,item.id)) &&
+      (hostFilter === 'all' || item.hostId === hostFilter) &&
+      belongs(p,item.hostId,item.project,isDshSession(item.id)?'dsh':'codex'));
+    return sharedProjectRow({ key: 'workbench:' + p.id, name: p.name,
+      pin: { type: 'workbench', hostId: '6v', id: p.id }, pinned: pinnedWorkbenchIds.includes(p.id),
+      children, onNew: () => startWorkbench(p), showHost: true });
+  }
+  function launchIndependentProject(project: NativeProject) {
+    const available = (['codex','dsh'] as const).filter(b => !grouped(project.hostId,project.id,b));
+    const backend = available.includes(currentBackend) ? currentBackend : available[0];
+    if (!backend) return;
+    if (backend === 'dsh') live.enableDsh();
     setNewBackend(backend);
     createNewChat(project.hostId,project.id);
   }
   function projectRow(project: NativeProject) {
     const key = conversationKey(project.hostId, project.id);
-    const expanded = openedProjects.includes(key);
-    const threadLimit = projectThreadLimits[key] ?? PROJECT_THREAD_PREVIEW_LIMIT;
-    const pinned = pinnedProjectIds.includes(key);
-    const children = sidebarConversations.filter((item) =>
-      item.project === project.id && item.hostId === project.hostId && !item.archived &&
+    const children = sidebarConversations.filter(item => item.project === project.id &&
+      item.hostId === project.hostId && !item.archived &&
       !grouped(item.hostId,item.project,isDshSession(item.id)?'dsh':'codex') &&
-      !pinnedIds.includes(conversationKey(item.hostId, item.id)));
-    const visibleChildren = visibleProjectThreads(children, threadLimit);
-    return <div className="tree-project" key={key}>
-      <div className="project-line context-press-target" data-context-kind="project"
-        data-context-host={project.hostId} data-context-id={project.id}>
-        <button className="project-disclosure" aria-label={(expanded ? '收起 ' : '展开 ') + project.name}
-          aria-expanded={expanded} onClick={() => toggleProject(key)}>
-          <ChevronRight size={17} className={expanded ? 'chevron-open' : ''}/></button>
-        <button className="project-name" onClick={() => toggleProject(key)}>
-          <Folder size={19}/><span>{project.name}</span></button>
-        <button className={'row-pin project-pin' + (pinned ? ' is-pinned' : '')}
-          aria-label={(pinned ? '取消置顶 ' : '置顶 ') + project.name}
-          title={pinned ? '取消置顶项目' : '置顶项目'}
-          onClick={() => { void changePin({ type: 'project', hostId: project.hostId, id: project.id }, !pinned); }}><Pin size={15}/></button>
-        <button className="project-new" title={'在 ' + project.name + ' 新建聊天'}
-          aria-label={'在 ' + project.name + ' 新建聊天'}
-          onClick={() => launchIndependentProject(project)}><Plus size={17}/></button>
-      </div>
-      {expanded && <div className="nested-conversations">{children.length
-        ? <>
-            {visibleChildren.map((item) => conversationRow(item, true, 'project'))}
-            {children.length > threadLimit && <button className="project-thread-toggle"
-              onClick={() => setProjectThreadLimits((current) => ({
-                ...current, [key]: nextProjectThreadLimit(current[key] ?? PROJECT_THREAD_PREVIEW_LIMIT, children.length),
-              }))}>
-              加载更多对话
-            </button>}
-          </>
-        : <button className="empty-project" onClick={() => launchIndependentProject(project)}>＋ 新建项目聊天</button>}</div>}
-    </div>;
+      !pinnedIds.includes(conversationKey(item.hostId,item.id)));
+    return sharedProjectRow({ key, name: project.name,
+      pin: { type: 'project', hostId: project.hostId, id: project.id }, pinned: pinnedProjectIds.includes(key),
+      children, onNew: () => launchIndependentProject(project), showHost: false });
   }
   function latestForkableTurnId(conversation: Conversation | SidebarConversation | null): string | null {
     if (!conversation || !('messages' in conversation)) return null;
@@ -1743,6 +1740,8 @@ export default function DesktopApp() {
     ? conversations.find((item) => item.hostId === contextMenu.hostId && item.id === contextMenu.id) : null;
   const contextProject = contextMenu?.kind === 'project'
     ? projects.find((item) => item.hostId === contextMenu.hostId && item.id === contextMenu.id) : null;
+  const contextWorkbench = contextMenu?.kind === 'workbench'
+    ? workbench.data.projects.find(p => p.id === contextMenu.id) : null;
   const contextMessage = contextMenu?.kind === 'message' && active?.hostId === contextMenu.hostId
     ? active.messages.find((item) => item.id === contextMenu.id) : null;
   const chatFindMatches = active && chatFind?.key === conversationKey(active.hostId, active.id) &&
@@ -1840,9 +1839,10 @@ export default function DesktopApp() {
             <div className="section-header"><button className="section-toggle" aria-expanded={!collapsedSections.includes('pinned')}
               onClick={() => toggleSection('pinned')}>置顶<ChevronRight size={15} className={collapsedSections.includes('pinned') ? '' : 'chevron-open'}/></button></div>
             {!collapsedSections.includes('pinned') && <div className="pinned-section">
+              {visibleWorkbenches.filter(p => pinnedWorkbenchIds.includes(p.id)).map(workbenchRow)}
               {pinnedProjects.map((project) => projectRow(project))}
               {pinnedConversations.map((item) => conversationRow(item, false, 'pinned'))}
-              {!pinnedProjects.length && !pinnedConversations.length &&
+              {!visibleWorkbenches.some(p => pinnedWorkbenchIds.includes(p.id)) && !pinnedProjects.length && !pinnedConversations.length &&
                 <div className="empty-recents">点击项目或对话旁的图钉即可置顶</div>}
             </div>}
             <div className="section-header"><button className="section-toggle" aria-expanded={!collapsedSections.includes('projects')}
@@ -1850,7 +1850,7 @@ export default function DesktopApp() {
               {!collapsedSections.includes('projects') && <button aria-label="新建项目" title="创建项目" onClick={() => { setWorkbenchCreate(true); setWorkbenchError(''); setPopup(null); closeOnMobile(); }}><Plus size={21}/></button>}</div>
             {!collapsedSections.includes('projects') && <>
             {workbenchError&&<div className="empty-recents" role="alert">{workbenchError}</div>}
-            {workbench.data.projects.filter(p=>hostFilter==='all'||p.members.some(m=>m.hostId===hostFilter)).map(workbenchRow)}
+            {visibleWorkbenches.filter(p => !pinnedWorkbenchIds.includes(p.id)).map(workbenchRow)}
             <div className="section-header"><span>独立 Agent 项目</span><button title="创建原生项目" onClick={()=>setProjectCreateOpen(true)}><Plus size={17}/></button></div>
             {hosts.filter((host) => hostFilter === 'all' || host.id === hostFilter).map((host) => {
               const collapsed = hostCollapsed.includes(host.id);
@@ -2498,10 +2498,16 @@ export default function DesktopApp() {
             () => void modifyThread(contextThread, 'archive'))}
           {!isDshSession(contextThread.id) && contextOption('删除对话', Trash2, () => void modifyThread(contextThread, 'delete'),
             false, true)}
+        </> : contextWorkbench ? <>
+          <div className="context-menu-caption">{contextWorkbench.name}</div>
+          {contextOption('新建项目聊天', SquarePen, () => startWorkbench(contextWorkbench))}
+          {contextOption(pinnedWorkbenchIds.includes(contextWorkbench.id) ? '取消置顶' : '置顶项目', Pin, () =>
+            void changePin({ type: 'workbench', hostId: '6v', id: contextWorkbench.id }, !pinnedWorkbenchIds.includes(contextWorkbench.id)))}
+          {contextOption('项目设置', Settings, () => setWorkbenchSettings(contextWorkbench.id))}
         </> : contextProject ? <>
           <div className="context-menu-caption">{contextProject.name}</div>
           {contextOption('新建项目聊天', SquarePen, () =>
-            createNewChat(contextProject.hostId, contextProject.id))}
+            launchIndependentProject(contextProject))}
           {contextOption(pinnedProjectIds.includes(conversationKey(contextProject.hostId, contextProject.id)) ?
             '取消置顶' : '置顶项目', Pin, () => void changePin({
               type: 'project', hostId: contextProject.hostId, id: contextProject.id,

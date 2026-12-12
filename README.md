@@ -726,6 +726,8 @@ The owner's original Desktop environment is needed for work during development. 
 
 ## Workbench projects
 
+Workbench and native projects share the same sidebar row, pin, context menu, new-chat and pagination interactions. Workbench pins are coordinator-owned and follow the selected host membership filter; pinned projects are removed from their original sections.
+
 The Coordinator owns workbench project membership and order. Each workbench
 aggregates native project conversations across hosts and backend types; task
 submission continues through the selected native project and backend. The
