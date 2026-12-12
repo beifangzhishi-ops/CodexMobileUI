@@ -894,8 +894,14 @@ summary.approval-card-head:focus-visible { outline-offset: -3px; }
   .context-menu-panel { left: 8px !important; right: 8px !important; width: auto;
     top: auto !important; bottom: max(10px, env(safe-area-inset-bottom)) !important;
     max-height: min(78dvh, 600px); border-radius: 19px; padding: 9px; }
-  .context-menu-panel button { min-height: 48px; font-size: 15px; padding: 10px 15px; }
-  .context-menu-caption { font-size: 13px; padding: 11px 15px; }
+  /* Mobile action menus share typography and density, independent of placement. */
+  .context-menu-panel button,.account-popover button {
+    min-height: 40px; font-size: 17px; line-height: 1.25; padding: 5px 12px; gap: 10px;
+  }
+  .context-menu-caption,.account-popover .popover-heading {
+    font-size: 14px; line-height: 1.25; padding: 7px 12px;
+  }
+  .context-menu-separator { margin: 4px 8px; }
   .main-panel,.chat-region,.composer-shell,.composer-box { min-width: 0; }
   .composer-actions-left { flex: 1 1 auto; min-width: 0; }
   .composer-actions-right { flex: none; gap: 2px; }
