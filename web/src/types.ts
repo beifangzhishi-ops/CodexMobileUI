@@ -10,6 +10,7 @@ export type Role = 'user' | 'assistant';
 
 export type Message = {
   nativeEndSeq?: number;
+  nativeEventSeq?: number;
   id: string;
   role: Role;
   content: string;

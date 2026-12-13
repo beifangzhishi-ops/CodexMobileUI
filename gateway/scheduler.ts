@@ -234,7 +234,7 @@ export class SchedulerStore {
   private skipOccurrence(task: Task, reason: string, now: Date): void {
     const run: TaskRun = { id: randomUUID(), taskId: task.id, state: 'interrupted',
       startedAt: now.toISOString(), finishedAt: now.toISOString(), threadId: null,
-      turnId: null, reason, trigger: 'scheduled', seen: false };
+      turnId: null, backend: task.modelMode==='none'?undefined:task.backend??'codex', reason, trigger: 'scheduled', seen: false };
     this.writeRun(run);
     const next = nextOccurrence(task.schedule, task.timeZone, now);
     this.save({ ...task, enabled: !!next, completed: !next, nextRunAt: next,
@@ -279,7 +279,7 @@ export class SchedulerStore {
     const at = now.toISOString();
     const run: TaskRun = { id: randomUUID(), taskId: id, state: reminder ? 'completed' : 'running',
       startedAt: at, finishedAt: reminder ? at : null, threadId: null, turnId: null,
-      reason: null, trigger, seen: false };
+      backend: reminder?undefined:task.backend??'codex', reason: null, trigger, seen: false };
     if (reminder) run.reminder = { title: task.name, text: task.prompt,
       scheduledAt: trigger === 'scheduled' ? task.nextRunAt : null };
     this.db.exec('BEGIN IMMEDIATE');

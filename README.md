@@ -12,7 +12,7 @@ An unofficial self-hosted Android and browser client for Codex App Server and De
 - Scheduled tasks with offline synchronization, model-free reminders, notifications and Codex quota protection.
 - Independent task synchronization lanes per host and task type; connection-owned attachment preparation and DSH follow lifecycle.
 - Native catalog-owned backend selection, stable sidebar metadata and incremental DSH transcript projection.
-- Independent host/Harness connection budgets, shared browser reconnect lifecycle, and idle DSH history subscription release.
+- Independent host/Harness connection budgets, shared browser reconnect lifecycle, and idle DSH history subscription release. Sends reuse valid follows and native journal events confirm optimistic submissions independently of older pages.
 - On-demand older DSH journal pages, native project-creation receipts independent of rename confirmation, and backend-specific draft attachment validation.
 - Private-only Gateway production entry and verified single-root Host-only bundle updates; historical OAuth regression fixtures are test-only.
 - Git is the only durable version source for rebuildable code; Host-only installs record the source revision and do not retain rollback copies.

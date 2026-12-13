@@ -15,6 +15,11 @@ export class DshFollow<T> {
 
   target(host: string): string | undefined { return this.targets.get(host); }
 
+  isConfirmed(host:string,id:string,connection:object):boolean {
+    const current=this.confirmed.get(host);
+    return current?.id===id&&current.connection===connection;
+  }
+
   /** Returning to a released, failed or disconnected follow requires a new snapshot. */
   needsSelection(host:string,id:string,connection:object|undefined):boolean {
     const current=this.pending.get(host)??this.confirmed.get(host);
@@ -54,6 +59,15 @@ export class DshFollow<T> {
     const entry = this.pending.get(host);
     if (!entry || entry.id !== id) return false;
     entry.frames.push(frame);
+    return true;
+  }
+
+  /** A native stream can end while its control connection stays online. */
+  ended(host: string, id: string, connection: object): boolean {
+    if (this.targets.get(host) !== id) return false;
+    const pending = this.pending.get(host), confirmed = this.confirmed.get(host);
+    if (pending?.connection !== connection && confirmed?.connection !== connection) return false;
+    this.disconnect(host, connection);
     return true;
   }
 

@@ -357,3 +357,22 @@ test('a locally saved one-time reminder that becomes overdue is delivered once a
     assert.equal(runs.data[0].reminder?.scheduledAt, at);
   } finally { service.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('run history retains execution backend after task edit and deletion',()=>{
+  const store=new SchedulerStore(':memory:');
+  try{
+    const task=store.create({...taskInput(),backend:'codex'});
+    const run=store.beginRun(task.id,'manual');
+    store.assignThread(run.id,'codex-thread');
+    store.finishRun(run.id,'completed',null);
+    store.update(task.id,{backend:'dsh'});
+    const second=store.beginRun(task.id,'manual');
+    store.assignThread(second.id,'dsh-thread');
+    store.finishRun(second.id,'completed',null);
+    store.remove(task.id);
+    const runs=store.runs(task.id);
+    assert.equal(runs.find(x=>x.id===run.id)?.backend,'codex');
+    assert.equal(runs.find(x=>x.id===second.id)?.backend,'dsh');
+    assert.equal(store.unseen().find(x=>x.id===run.id)?.backend,'codex');
+  }finally{store.close();}
+});

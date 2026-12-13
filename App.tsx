@@ -247,7 +247,7 @@ function SharedApp() {
             if (nativeEvent.data.startsWith('codexmobileui:active:')) {
               try {
                 const target = JSON.parse(nativeEvent.data.slice('codexmobileui:active:'.length));
-                setVisibleTask(target.hostId, target.threadId);
+                setVisibleTask(target.hostId, target.threadId, target.backend);
               } catch { /* Ignore invalid WebView state. */ }
               return;
             }

@@ -45,8 +45,30 @@ function Get-Manifest {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) { throw "Manifest mismatch: $relative" }
     $entries[$relative]=$hash
   }
-  foreach ($required in @('dist/gateway/main.js','scripts/web-bridge.mjs','scripts/mobile-launcher.ps1','scripts/gateway-only.ps1','node_modules/ws/package.json','HOST-REVISION.txt')) {
+  foreach ($required in @('dist/gateway/main.js','scripts/web-bridge.mjs','scripts/mobile-launcher.ps1','scripts/gateway-only.ps1','scripts/mobile-app-server.ps1','scripts/managed-runtime.mjs','scripts/install-host-bundle.ps1','scripts/install-gateway-task.ps1','scripts/login-dsh.mjs','Start-CodexMobile.cmd','Stop-CodexMobile.cmd','Login-CodexMobile.cmd','Login-DshMobile.cmd','node_modules/ws/package.json','HOST-REVISION.txt')) {
     if (-not $entries.ContainsKey($required)) { throw "Missing required file: $required" }
+  }
+  # Validate dependency closure from the staged files, not from the installed
+  # root (which can hide missing dependencies behind stale code).
+  foreach($required in @('node_modules/ws/index.js','node_modules/ws/wrapper.mjs')){
+    if(-not $entries.ContainsKey($required)){throw "Missing module: $required"}
+  }
+  foreach($relative in $entries.Keys){
+    if($relative -notmatch '^(?:dist/(?:gateway|shared)/.*\.js|scripts/.*\.mjs|node_modules/ws/.*\.(?:js|mjs))$'){continue}
+    $file=Resolve-SafePath $bundle $relative
+    $code=Get-Content -LiteralPath $file -Raw
+    $dependencies=@()
+    foreach($match in [regex]::Matches($code, '(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["''](\.{1,2}/[^"'']+)["'']')){
+      $path=[IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $file) $match.Groups[1].Value))
+      if(-not $path.StartsWith($bundle+'\',[StringComparison]::OrdinalIgnoreCase)){throw "Module outside bundle: $relative"}
+      $dependencies+=$path.Substring($bundle.Length+1).Replace('\','/')
+    }
+    foreach($match in [regex]::Matches($code, 'pathToFileURL\(resolve\(["''](dist/[^"'']+)["'']\)')){
+      $dependencies+=$match.Groups[1].Value
+    }
+    foreach($dependency in $dependencies){
+      if(-not $entries.ContainsKey($dependency) -and -not ($relative.StartsWith('node_modules/ws/') -and $entries.ContainsKey($dependency+'.js'))){throw "Missing module: $dependency (required by $relative)"}
+    }
   }
   $revision=(Get-Content -LiteralPath (Resolve-SafePath $bundle 'HOST-REVISION.txt') -Raw).Trim()
   if ($revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid source Git revision.' }

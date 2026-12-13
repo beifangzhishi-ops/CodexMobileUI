@@ -5,12 +5,13 @@ type NativeListener = {
   isEnabled: () => Promise<boolean>;
   start: (endpoint: string) => void;
   setEnabled: (enabled: boolean, endpoint: string) => void;
-  setActive: (host: string | null, thread: string | null, foreground: boolean) => void;
+  setActive: (host: string | null, thread: string | null, backend: 'codex' | 'dsh' | null, foreground: boolean) => void;
 };
 const listener = Platform.OS === 'android'
   ? NativeModules.CodexNotifications as NativeListener | undefined : undefined;
 let currentHost: string | null = null;
 let currentThread: string | null = null;
+let currentBackend: 'codex' | 'dsh' | null = null;
 const validHostId = (id: unknown): id is string =>
   typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(id) &&
   !['all', 'constructor', 'prototype'].includes(id);
@@ -48,22 +49,23 @@ export async function setTaskNotifications(origin: string | null, enabled: boole
   return true;
 }
 
-export function setVisibleTask(hostId: string | null, threadId: string | null): void {
+export function setVisibleTask(hostId: string | null, threadId: string | null, backend: unknown): void {
+  currentBackend=backend==='codex'||backend==='dsh'?backend:null;
   currentHost = hostId === '6v' || hostId === 'noha' ? hostId : null;
   currentThread = typeof threadId === 'string' && /^[a-zA-Z0-9_-]{8,256}$/.test(threadId)
     ? threadId : null;
-  listener?.setActive(currentHost, currentThread, AppState.currentState === 'active');
+  listener?.setActive(currentHost, currentThread, currentBackend, AppState.currentState === 'active');
 }
 
 export function observeAppVisibility(): () => void {
   const subscription = AppState.addEventListener('change', (state) => {
-    listener?.setActive(currentHost, currentThread, state === 'active');
+    listener?.setActive(currentHost, currentThread, currentBackend, state === 'active');
   });
   return () => subscription.remove();
 }
 
 export type TaskLink = { hostId: string } & (
-  { threadId: string } | { taskId: string; runId: string }
+  { threadId: string; backend: 'codex' | 'dsh' } | { taskId: string; runId: string }
 );
 export function parseTaskLink(url: string): TaskLink | null {
   try {
@@ -77,9 +79,10 @@ export function parseTaskLink(url: string): TaskLink | null {
       return taskId && runId && id.test(taskId) && id.test(runId) ? { hostId, taskId, runId } : null;
     }
     const threadId = parsed.searchParams.get('thread');
+    const backend = parsed.searchParams.get('agent');
     return parsed.hostname === 'thread' && (hostId === '6v' || hostId === 'noha') &&
       threadId && /^[a-zA-Z0-9_-]{8,256}$/.test(threadId)
-      ? { hostId, threadId } : null;
+      && (backend==='codex'||backend==='dsh') ? { hostId, threadId, backend } : null;
   } catch { return null; }
 }
 

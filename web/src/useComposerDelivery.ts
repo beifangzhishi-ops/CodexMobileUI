@@ -56,7 +56,7 @@ export function useComposerDelivery(sendNative: Send, notice: (text:string)=>voi
     upload.current=controller;
     setUploadPhase(attached&&backend==='dsh'?'uploading':'sending');
     setUploadProgress(attached?(backend==='dsh'?0:100):null);
-    setOptimisticSubmissions(old=>addOptimisticSubmission(old,{id,hostId,key:submissionKey,text,submittedText:text,imageCount:images,fileCount:documents},canonical));
+    setOptimisticSubmissions(old=>addOptimisticSubmission(old,{id,hostId,key:submissionKey,text,submittedText:text,imageCount:images,fileCount:documents,...(backend==='dsh'?{afterNativeSeq:Number.MAX_SAFE_INTEGER}:{})},canonical));
     void (async()=>{
       try{
         const result=await sendNative(hostId,threadId,projectId,text,{
@@ -65,6 +65,7 @@ export function useComposerDelivery(sendNative: Send, notice: (text:string)=>voi
           onUploadProgress:(received,total)=>{if(upload.current===controller)setUploadProgress(total>0?Math.round(received/total*100):null);},
           onCreated:nativeId=>{const next=key(nativeId);plan.onCreated(nativeId,next);change(row=>({...row,key:next}));},
           onAccepted:(nativeId,turnId,steered)=>change(row=>({...row,key:key(nativeId),turnId,steered})),
+          onDshPrompt:(cursor,submittedText)=>change(row=>({...row,afterNativeSeq:cursor,submittedText})),
         });
         const next=key(result.threadId);
         if(result.queued)remove();else change(row=>({...row,key:next,status:'accepted'}));

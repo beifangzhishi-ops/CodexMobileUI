@@ -109,3 +109,15 @@ test('native refresh clears settled ghosts without touching in-flight or other h
   assert.deepEqual(reconcileOptimisticAfterRead(pending, key,
     [user('received', 'in flight')]).map((item) => item.id), ['other']);
 });
+
+test('DSH paging cannot confirm or resurrect a same-text submission',()=>{
+  const old={...user('old','repeat'),nativeEventSeq:3};
+  const latest={...user('latest','other'),nativeEventSeq:100};
+  const next={...user('next','repeat'),nativeEventSeq:101};
+  const second={...user('second','repeat'),nativeEventSeq:102};
+  const first=addOptimisticSubmission([], {...draft('first','repeat'),afterNativeSeq:100},[latest]);
+  const both=addOptimisticSubmission(first,{...draft('second','repeat'),afterNativeSeq:100},[old,latest]);
+  assert.deepEqual(visibleOptimisticSubmissions(both,key,[old,latest]).map(x=>x.id),['first','second']);
+  assert.deepEqual(visibleOptimisticSubmissions(both,key,[latest,next]).map(x=>x.id),['second']);
+  assert.deepEqual(visibleOptimisticSubmissions(both,key,[old,latest,next,second]),[]);
+});

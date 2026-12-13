@@ -162,7 +162,7 @@ function projectRecords(records: DshJournal['records']): CanonicalHistory {
       const parts=array(d.content).map(obj);
       const images=parts.flatMap(b=>b.type==='image'&&str(obj(b.attachment).attachmentId)?[{itemId:str(obj(b.attachment).attachmentId),imageIndex:0}]:[]);
       const files=parts.flatMap((b,i)=>b.type==='file'?[{itemId:id,fileIndex:i,name:str(b.name)||str(obj(b.file).name)||'file',path:''}]:[]);
-      messages.push({id:str(d.id)||id,role:'user',content:parts.filter(b=>b.type==='text').map(b=>str(b.text)).join('\n'),turnId,timestampMs:time,complete:true,...(images.length?{images}:{}),...(files.length?{files}:{})});
+      messages.push({id:str(d.id)||id,nativeEventSeq:seq,role:'user',content:parts.filter(b=>b.type==='text').map(b=>str(b.text)).join('\n'),turnId,timestampMs:time,complete:true,...(images.length?{images}:{}),...(files.length?{files}:{})});
     }else if(type==='assistant/message'){
       messages.push(...renderBlocks(array(obj(d.message).content),str(obj(d.message).id)||id,turnId,time,true));
     }else if(type==='tool/call'){

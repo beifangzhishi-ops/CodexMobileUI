@@ -16,9 +16,9 @@ $destination = if ([IO.Path]::IsPathRooted($OutputDirectory)) {
 } else {
   [IO.Path]::GetFullPath((Join-Path $root $OutputDirectory))
 }
-$rootPrefix = [IO.Path]::GetFullPath($root).TrimEnd([char]92) + [char]92
+$rootPrefix = [IO.Path]::GetFullPath((Join-Path $root '.tmp')).TrimEnd([char]92) + [char]92
 if (-not $destination.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-  throw 'Host bundle output must be inside this checkout.'
+  throw 'Host bundle output must be inside this checkout .tmp.'
 }
 if (Test-Path -LiteralPath $destination) {
   throw "Refusing to overwrite existing host bundle: $destination"
@@ -35,10 +35,13 @@ $sourceFiles = @(
   'scripts\managed-runtime.mjs',
   'scripts\gateway-only.ps1',
   'scripts\install-gateway-task.ps1',
-  'scripts\install-host-bundle.ps1',
   '.env.example'
 )
 $gatewayDir = Join-Path $root 'dist\gateway'
+$sharedDir = Join-Path $root 'dist\shared'
+$installer = Join-Path $PSScriptRoot 'install-host-bundle.ps1'
+if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Missing deployment installer.' }
+if (-not (Test-Path -LiteralPath $sharedDir -PathType Container)) { throw 'Missing compiled shared modules.' }
 $wsDir = Join-Path $root 'node_modules\ws'
 if (-not (Test-Path -LiteralPath (Join-Path $gatewayDir 'main.js'))) {
   throw 'Missing compiled Gateway. Run npm.cmd run build:gateway first.'
@@ -58,6 +61,7 @@ foreach ($file in $sourceFiles) {
   New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
   Copy-Item -LiteralPath (Join-Path $root $file) -Destination $target -ErrorAction Stop
 }
+Copy-Item -LiteralPath $installer -Destination (Join-Path $destination 'scripts\install-host-bundle.ps1')
 # The Agent and its imported server modules run directly in scripts/ on
 # host-only deployments. Browser assets belong solely to the Coordinator.
 $agentDir = Join-Path $root 'web\server'
@@ -72,12 +76,10 @@ Copy-Item -LiteralPath $gatewayDir -Destination (Join-Path $destination 'dist\ga
 # A previous local TypeScript build may have left retired test-only modules.
 foreach ($retired in @('http.js','oauth.js')) {
   $stale = Join-Path $destination "dist\gateway\$retired"
-  if (Test-Path -LiteralPath $stale -PathType Leaf) { Remove-Item -LiteralPath $stale -Force }
+  # Old source revisions may import these files. Only omit test-only outputs.
+  if ((Test-Path -LiteralPath $stale -PathType Leaf) -and -not (Select-String -LiteralPath (Join-Path $gatewayDir 'main.js') -SimpleMatch ('./'+$retired) -Quiet)) { Remove-Item -LiteralPath $stale -Force }
 }
-$sharedDir = Join-Path $root 'dist\shared'
-if (Test-Path -LiteralPath $sharedDir) {
-  Copy-Item -LiteralPath $sharedDir -Destination (Join-Path $destination 'dist\shared') -Recurse
-}
+Copy-Item -LiteralPath $sharedDir -Destination (Join-Path $destination 'dist\shared') -Recurse
 New-Item -ItemType Directory -Path (Join-Path $destination 'node_modules') -Force | Out-Null
 Copy-Item -LiteralPath $wsDir -Destination (Join-Path $destination 'node_modules\ws') -Recurse
 
@@ -122,5 +124,6 @@ $manifest = Get-ChildItem -LiteralPath $destination -Recurse -File | Where-Objec
   "$hash  $relative"
 }
 $manifest | Set-Content -LiteralPath (Join-Path $destination 'MANIFEST.sha256') -Encoding ascii
+& $installer -Action Verify -BundleDirectory $destination -Root $root
 Write-Output "Standalone host bundle created: $destination"
 Write-Output "Files: $(@($manifest).Count); ws: $wsVersion"

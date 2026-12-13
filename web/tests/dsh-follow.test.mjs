@@ -76,3 +76,16 @@ test('revisiting an idle-released or failed follow reacquires a native snapshot'
   follow.disconnect('6v',connection);
   assert.equal(follow.needsSelection('6v','a',connection),true);
 });
+
+test('ended stream invalidates its own session on the current connection only', async()=>{
+  const follow=new DshFollow(),peer={},other={};
+  await follow.select('6v','a',peer,async()=>[]);
+  assert.equal(follow.isConfirmed('6v','a',peer),true);
+  assert.equal(follow.ended('6v','old',peer),false);
+  assert.equal(follow.ended('6v','a',other),false);
+  assert.equal(follow.ended('6v','a',peer),true);
+  assert.equal(follow.needsSelection('6v','a',peer),true);
+  assert.equal(follow.target('6v'),'a');
+  await follow.select('6v','a',peer,async()=>[]);
+  assert.equal(follow.isConfirmed('6v','a',peer),true);
+});

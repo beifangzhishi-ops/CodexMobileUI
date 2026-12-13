@@ -34,6 +34,7 @@ class NotificationListenerService : Service() {
     @Volatile var appForeground = false
     @Volatile var activeHost = ""
     @Volatile var activeThread = ""
+    @Volatile var activeBackend = ""
 
     // The current approved 6v Tailnet Coordinator, not an arbitrary public endpoint.
     fun validEndpoint(value: String): Boolean =
@@ -176,14 +177,14 @@ class NotificationListenerService : Service() {
     if (event.optString("kind") == "reminder") {
       if (!validHostId(host) || !event.optString("taskId").matches(RUN_ID) ||
           !event.optString("runId").matches(RUN_ID)) return null
-    } else if ((host != "6v" && host != "noha") || !event.optString("threadId").matches(THREAD_ID)) return null
+    } else if ((host != "6v" && host != "noha") || !event.optString("threadId").matches(THREAD_ID) || event.optString("backend") !in listOf("codex", "dsh")) return null
     preferences.edit().putLong("lastSeq", seq).apply()
     return seq
   }
 
   private fun isCurrentlyVisible(event: JSONObject): Boolean =
     event.optString("kind") != "reminder" && appForeground && activeHost == event.optString("hostId") &&
-      activeThread == event.optString("threadId")
+      activeThread == event.optString("threadId") && activeBackend == event.optString("backend")
 
   private fun notifyEvent(event: JSONObject) {
     if (isCurrentlyVisible(event)) return
@@ -204,7 +205,10 @@ class NotificationListenerService : Service() {
         if (reminder) {
           appendQueryParameter("task", event.optString("taskId"))
           appendQueryParameter("run", event.optString("runId"))
-        } else appendQueryParameter("thread", event.optString("threadId"))
+        } else {
+          appendQueryParameter("thread", event.optString("threadId"))
+          appendQueryParameter("agent", event.optString("backend"))
+        }
       }.build()
     val destination = PendingIntent.getActivity(this, (seq % Int.MAX_VALUE).toInt(),
       Intent(Intent.ACTION_VIEW, uri, this, MainActivity::class.java).apply {

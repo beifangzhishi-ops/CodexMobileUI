@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { obj, parseThreads, text } from './nativeProtocol';
 import type { Conversation, HostId } from './types';
+import { conversationIdentityKey } from './agentIdentity';
 
 type Request = (hostId: HostId, method: string, params: Record<string, unknown>, timeout: number) => Promise<unknown>;
 type Hit = { conversation: Conversation; snippet?: string };
@@ -77,7 +78,7 @@ export function useThreadSearch(open: boolean, query: string, online: Record<Hos
   const pages = state.key === key ? state.pages : [];
   const hits = new Map<string, Hit>();
   for (const page of pages) for (const hit of page.hits) {
-    const id = hit.conversation.hostId + ':' + hit.conversation.id;
+    const id = conversationIdentityKey(hit.conversation);
     if (!hits.has(id) || (hit.snippet && !hits.get(id)?.snippet)) hits.set(id, hit);
   }
   const next = pages.flatMap((page) => page.next ? [page.next] : []);

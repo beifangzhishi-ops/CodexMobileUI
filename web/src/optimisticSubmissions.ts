@@ -11,13 +11,14 @@ export type OptimisticSubmission = {
   imageCount: number;
   fileCount?: number;
   expectedMatchCount: number;
+  afterNativeSeq?: number;
   turnId?: string;
   steered?: boolean;
   status: 'sending' | 'accepted' | 'uncertain';
 };
 
 type NewSubmission = Pick<OptimisticSubmission,
-  'id' | 'hostId' | 'key' | 'text' | 'submittedText' | 'imageCount' | 'fileCount'>;
+  'id' | 'hostId' | 'key' | 'text' | 'submittedText' | 'imageCount' | 'fileCount' | 'afterNativeSeq'>;
 
 function signature(text: string, imageCount: number, fileCount = 0) {
   return JSON.stringify([text, imageCount, fileCount]);
@@ -50,8 +51,14 @@ export function visibleOptimisticSubmissions(
     const value = canonicalSignature(message);
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
+  const usedDshEvents=new Set<number>();
   return previous.filter((item) => {
     if (item.key !== key) return false;
+    if(item.afterNativeSeq!==undefined){
+      const matched=canonical.find(message=>message.role==='user'&&message.nativeEventSeq!==undefined&&message.nativeEventSeq>item.afterNativeSeq!&&!usedDshEvents.has(message.nativeEventSeq)&&canonicalSignature(message)===signature(item.submittedText,item.imageCount,item.fileCount??0));
+      if(matched?.nativeEventSeq===undefined)return true;
+      usedDshEvents.add(matched.nativeEventSeq);return false;
+    }
     // turn/steer shares the active turn ID with earlier user items. It must
     // match by occurrence count, not by that shared turn ID alone.
     if (item.turnId && !item.steered && canonical.some((message) =>

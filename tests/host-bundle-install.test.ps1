@@ -9,7 +9,8 @@ function netstat.exe { $global:LASTEXITCODE=0; if($env:CODEX_MOBILEUI_TEST_LISTE
 function Assert($condition,[string]$message) { if(-not $condition){throw $message} }
 function Fixture([string]$name,[string]$revision,[string]$content) {
   $stage=Join-Path $root ('.tmp/'+$name)
-  $files=@{'dist/gateway/main.js'=$content;'scripts/web-bridge.mjs'='agent';'scripts/mobile-launcher.ps1'='launcher';'scripts/gateway-only.ps1'='gateway';'node_modules/ws/package.json'='{}';'HOST-REVISION.txt'=$revision}
+  $files=@{'dist/gateway/main.js'=$content;'scripts/web-bridge.mjs'="import './dependency.mjs'";'scripts/dependency.mjs'='export {}';'scripts/mobile-launcher.ps1'='launcher';'scripts/gateway-only.ps1'='gateway';'node_modules/ws/package.json'='{}';'HOST-REVISION.txt'=$revision}
+  foreach($required in @('scripts/mobile-app-server.ps1','scripts/managed-runtime.mjs','scripts/install-host-bundle.ps1','scripts/install-gateway-task.ps1','scripts/login-dsh.mjs','Start-CodexMobile.cmd','Stop-CodexMobile.cmd','Login-CodexMobile.cmd','Login-DshMobile.cmd','node_modules/ws/index.js','node_modules/ws/wrapper.mjs')){$files[$required]='// fixture'}
   $manifest=@(foreach($relative in $files.Keys){
     $path=Join-Path $stage $relative
     New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
@@ -28,6 +29,13 @@ try {
   $b=Fixture 'b' ('b'*40) 'version B'
   $private=(Get-FileHash (Join-Path $root '.state/private'),(Join-Path $root '.env')).Hash -join ':'
   & $installer -Action Verify -BundleDirectory $a -Root $root
+  $missing=Fixture 'missing' ('c'*40) 'version C'
+  Remove-Item -LiteralPath (Join-Path $missing 'scripts/dependency.mjs')
+  $manifest=Join-Path $missing 'MANIFEST.sha256'
+  @(Get-Content -LiteralPath $manifest | Where-Object {$_ -notmatch 'scripts/dependency.mjs$'}) | Set-Content -LiteralPath $manifest -Encoding ascii
+  $blocked=$false
+  try{& $installer -Action Verify -BundleDirectory $missing -Root $root}catch{$blocked=$_.Exception.Message -match 'Missing module'}
+  Assert $blocked 'Missing imported module was not rejected'
   $env:CODEX_MOBILEUI_TEST_LISTENER='1'
   $blocked=$false
   try{& $installer -Action Apply -BundleDirectory $a -Root $root}catch{$blocked=$_.Exception.Message -match 'still listening';if(-not $blocked){throw}}

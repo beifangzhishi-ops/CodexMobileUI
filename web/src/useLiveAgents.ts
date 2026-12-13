@@ -59,7 +59,7 @@ export function useLiveAgents(){
     archiveThread:async(ref:ConversationRef,archived:boolean)=>{const {hostId,id,backend}=requireThread(ref);return backend==='dsh'?native(hostId,'archive',id,{archived}):codex.request(hostId,archived?'thread/archive':'thread/unarchive',{threadId:id});},
     deleteThread:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);if(backend!=='codex')throw Error('DSH_OPERATION_UNSUPPORTED');return codex.request(hostId,'thread/delete',{threadId:id});},
     compactThread:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);return backend==='dsh'?dsh.compactThread(hostId,id):codex.compactThread(hostId,id);},
-    recheckCompaction:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='dsh'){await dsh.select(hostId,id);return;}return codex.recheckCompaction(hostId,id);},
+    recheckCompaction:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='dsh'){await dsh.select(hostId,id,true);return;}return codex.recheckCompaction(hostId,id);},
     readImage:codex.readImage,
     setGoal:async(ref:ConversationRef,objective:string)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='codex')return codex.setGoal(hostId,id,objective);await native(hostId,'goal',id,{action:'set',objective});},
     clearGoal:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='codex')return codex.clearGoal(hostId,id);await native(hostId,'goal',id,{action:'clear'});},
@@ -70,7 +70,7 @@ export function useLiveAgents(){
       if(!hit||hit.hostId!==hostId||hit.id!==id||hit.backend!==backend)requireThread(ref);
       return backend==='dsh'?dsh.select(hostId,id):codex.select(hostId,id,hit);
     },
-    readThread:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);return backend==='dsh'?dsh.select(hostId,id):codex.readThread(hostId,id);},
+    readThread:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);return backend==='dsh'?dsh.select(hostId,id,true):codex.readThread(hostId,id);},
     refresh:async(host:HostId,agent?:'codex'|'dsh')=>{
       if(agent==='codex')return codex.refresh(host);
       if(agent==='dsh')return dsh.refresh(host);

@@ -683,7 +683,7 @@ export default function DesktopApp() {
   useEffect(() => {
     const target = pendingDeepLink.current;
     if(!target)return;
-    if(!target.backend&&(!live.catalogReady[target.hostId]||!live.dsh.catalogReady[target.hostId]))return;
+    if(!target.backend){pendingDeepLink.current=null;setNotice('\u7f3a\u5c11\u5185\u6838\u8eab\u4efd\uff0c\u8bf7\u624b\u52a8\u9009\u62e9\u5bf9\u8bdd\u3002');return;}
     const matches=conversations.filter(c=>c.hostId===target.hostId&&c.id===target.id&&(!target.backend||c.backend===target.backend));
     if(matches.length!==1)return;
     pendingDeepLink.current=null;chooseConversation(target.hostId,target.id,undefined,matches[0].backend);
@@ -694,8 +694,9 @@ export default function DesktopApp() {
     native.postMessage('codexmobileui:active:' + JSON.stringify({
       hostId: view === 'chat' ? active?.hostId ?? null : null,
       threadId: view === 'chat' ? active?.id ?? null : null,
+      backend: view === 'chat' ? active?.backend ?? null : null,
     }));
-  }, [active?.hostId, active?.id, view]);
+  }, [active?.hostId, active?.id, active?.backend, view]);
   useEffect(() => {
     const open = (event: Event) => {
       const target = (event as CustomEvent).detail as { hostId?: string; threadId?: string; backend?:AgentBackend } | null;
@@ -704,9 +705,10 @@ export default function DesktopApp() {
       const hostId = target.hostId as HostId;
       const threadId = target.threadId!;
       const backend=target.backend==='codex'||target.backend==='dsh'?target.backend:undefined;
+      if(!backend){pendingDeepLink.current=null;setNotice('\u7f3a\u5c11\u5185\u6838\u8eab\u4efd\uff0c\u8bf7\u624b\u52a8\u9009\u62e9\u5bf9\u8bdd\u3002');return;}
       pendingDeepLink.current={hostId,id:threadId,backend};
       const matches=conversations.filter(c=>c.hostId===hostId&&c.id===threadId&&(!backend||c.backend===backend));
-      if(matches.length===1&&(backend||(live.catalogReady[hostId]&&live.dsh.catalogReady[hostId]))){pendingDeepLink.current=null;chooseConversation(hostId,threadId,undefined,matches[0].backend);}
+      if(matches.length===1){pendingDeepLink.current=null;chooseConversation(hostId,threadId,undefined,matches[0].backend);}
       else void live.refresh(hostId,backend).catch(()=>undefined);
     };
     window.addEventListener('codexmobileui:open-thread', open);
@@ -722,6 +724,7 @@ export default function DesktopApp() {
           typeof target.runId !== 'string' || !id.test(target.runId)) return;
       const { hostId, taskId, runId } = target;
       setReminderTarget((previous) => ({ hostId, taskId, runId, navigation: (previous?.navigation ?? 0) + 1 }));
+      pendingDeepLink.current=null;
       setView('tasks');
       setPopup(null);
       closeOnMobile();
@@ -898,7 +901,7 @@ export default function DesktopApp() {
       else if (popup) { setPopup(null); event.preventDefault(); }
       else if (sidePanelFor && sidePanelFor === activeId) { setSidePanelFor(null); event.preventDefault(); }
       else if (sidebarOpen) { setSidebarOpen(false); event.preventDefault(); }
-      else if (view === 'tasks') { setView('chat'); event.preventDefault(); }
+      else if (view === 'tasks') { pendingDeepLink.current=null; setView('chat'); event.preventDefault(); }
       // Nothing remains: React Native moves the task to the Android background.
     }
     function nativeNewChat() { createNewChat(newHostRef.current); }
@@ -962,6 +965,7 @@ export default function DesktopApp() {
 
   function createNewChat(host = newHost, project: string | null = null, backend: AgentBackend = 'codex') {
     // Keep the original target's draft; never copy unsent text to a different Agent.
+    pendingDeepLink.current=null;
     const id = localMessageId();
     navigationKey.current = 'new-chat:' + id;
     setNewChatId(id);
@@ -974,6 +978,7 @@ export default function DesktopApp() {
     const matches=conversations.filter(c=>c.hostId===hostId&&c.id===id&&(!backend||c.backend===backend)&&(!searchHit||c.backend===searchHit.backend));
     const item=matches.length===1?matches[0]:matches.length===0?searchHit:undefined;
     if (!item) return;
+    pendingDeepLink.current=null;
     navigationKey.current = 'thread:' + uiThreadKey(item);
     setNewBackend(item.backend);
     setActiveId(uiThreadKey(item)); setNewHost(item.hostId); setNewProject(item.project);
@@ -987,7 +992,7 @@ export default function DesktopApp() {
     setView('chat'); setPopup(null); setSearchOpen(false); setRenaming(false); clearImages();
     setChatFind((old) => old?.key === uiThreadKey(item) ? old : null);
     void live.select(item, searchHit).then((messages) => {
-      delivery.reconcile('thread:'+uiThreadKey(item),messages);
+      if(item.backend==='codex')delivery.reconcile('thread:'+uiThreadKey(item),messages);
     }).catch(() => setNotice('读取该电脑的实际聊天记录失败，请检查连接后刷新'));
     closeOnMobile();
   }
@@ -1655,7 +1660,7 @@ export default function DesktopApp() {
                   <button key={id} onClick={() => { setHostFilter(id); setPopup(null); }}><Monitor size={16}/>{id === 'all' ? '全部电脑' : id}{hostFilter === id && <Check size={16} className="check-icon" />}</button>)}
               </div>}
             </div>
-            <button className="task-row" onClick={() => { setReminderTarget(null); setView('tasks'); setPopup(null); closeOnMobile(); }}><Clock3 size={20} /><span>定时任务</span></button>
+            <button className="task-row" onClick={() => { pendingDeepLink.current=null; setReminderTarget(null); setView('tasks'); setPopup(null); closeOnMobile(); }}><Clock3 size={20} /><span>定时任务</span></button>
             <div className="section-header"><button className="section-toggle" aria-expanded={!collapsedSections.includes('pinned')}
               onClick={() => toggleSection('pinned')}>置顶<ChevronRight size={15} className={collapsedSections.includes('pinned') ? '' : 'chevron-open'}/></button></div>
             {!collapsedSections.includes('pinned') && <div className="pinned-section">
@@ -1775,6 +1780,7 @@ export default function DesktopApp() {
           dshStatus={live.dsh.status}
           onOpenThread={(targetHost, threadId,backend) => {
             if(backend&&conversations.some(c=>c.hostId===targetHost&&c.id===threadId&&c.backend===backend)){chooseConversation(targetHost,threadId,undefined,backend);return;}
+            if(!backend){pendingDeepLink.current=null;setNotice('\u7f3a\u5c11\u5185\u6838\u8eab\u4efd\uff0c\u8bf7\u624b\u52a8\u9009\u62e9\u5bf9\u8bdd\u3002');return;}
             pendingDeepLink.current={hostId:targetHost,id:threadId,backend};
             void live.refresh(targetHost,backend).catch(() => setNotice('无法刷新任务对话，请重试'));
           }}
@@ -1797,7 +1803,7 @@ export default function DesktopApp() {
                 onClick={() => advanceChatFind(1)}><ArrowDown size={16}/></button>
               <button title="关闭当前对话查找" onClick={() => setChatFind(null)}><X size={17}/></button>
             </div>}
-            <div className="chat-context"><span><Monitor size={13}/>{active.hostId}</span>{active.project && <span><Folder size={13}/>{getProjectName(active.project, active.hostId,active.backend)}</span>}<button className="context-refresh" onClick={() => void live.refresh(active.hostId).then(() => live.select(active)).then((messages) => {
+            <div className="chat-context"><span><Monitor size={13}/>{active.hostId}</span>{active.project && <span><Folder size={13}/>{getProjectName(active.project, active.hostId,active.backend)}</span>}<button className="context-refresh" onClick={() => void live.refresh(active.hostId,active.backend).then(() => live.readThread(active)).then((messages) => {
               delivery.reconcile('thread:'+uiThreadKey(active),messages);
             }).catch(() => setNotice('刷新失败，请检查连接'))}>刷新真实记录</button></div>
             <div className="message-scroller" ref={scrollerRef} onScroll={onMessageScroll}>

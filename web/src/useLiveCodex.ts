@@ -58,6 +58,7 @@ export type SendOptions = {
   onUploadProgress?: (received: number, total: number) => void;
   onCreated?: (id: string) => void;
   onAccepted?: (threadId: string, turnId: string, steered: boolean) => void;
+  onDshPrompt?: (cursor: number, text: string) => void;
 };
 const permissionParams = (mode: PermissionMode | undefined): Params =>
   mode === 'default' ? { permissions: ':workspace', approvalsReviewer: 'user' } :

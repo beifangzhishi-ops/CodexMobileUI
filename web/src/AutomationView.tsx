@@ -296,7 +296,7 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
           if (run.reminder) setOpenedReminder(run);
           void call(run.hostId, 'automation/read', { runId: run.id }).then(refresh)
             .catch(() => setError('无法标记为已读。'));
-          if (run.threadId) onOpenThread(run.hostId,run.threadId,tasks.find(t=>t.hostId===run.hostId&&t.id===run.taskId)?.backend);
+          if (run.threadId) onOpenThread(run.hostId,run.threadId,run.backend);
         }}>{run.reminder?.title ?? [tasks.find((task) => task.hostId === run.hostId && task.id === run.taskId)?.name ?? run.state, hostName(run.hostId)].join(' · ')} · {new Date(run.startedAt).toLocaleString()}</button>)}
       </div>}
       <div className="automations-tabs">
@@ -432,7 +432,7 @@ export function AutomationView({ hosts, initialHost, initialReminder, projects, 
             setOpenedReminder({ ...run, hostId: selected.hostId });
             if (!run.seen) void call(selected.hostId, 'automation/read', { runId: run.id }).then(refresh)
               .catch(() => setError('无法标记为已读。'));
-          } else if (run.threadId) onOpenThread(selected.hostId,run.threadId,selected.backend??'codex');
+          } else if (run.threadId) onOpenThread(selected.hostId,run.threadId,run.backend);
         }}>
         {run.reminder ? '已触发' : run.state} · {new Date(run.startedAt).toLocaleString()}
         {run.reason && <span> · {run.reason}</span>}

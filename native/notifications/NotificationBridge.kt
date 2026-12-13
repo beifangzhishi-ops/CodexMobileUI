@@ -47,7 +47,8 @@ class NotificationBridge(context: ReactApplicationContext) : ReactContextBaseJav
   }
 
   @ReactMethod
-  fun setActive(hostId: String?, threadId: String?, foreground: Boolean) {
+  fun setActive(hostId: String?, threadId: String?, backend: String?, foreground: Boolean) {
+    NotificationListenerService.activeBackend = if (backend == "codex" || backend == "dsh") backend else ""
     NotificationListenerService.appForeground = foreground
     NotificationListenerService.activeHost = if (hostId == "6v" || hostId == "noha") hostId else ""
     NotificationListenerService.activeThread =

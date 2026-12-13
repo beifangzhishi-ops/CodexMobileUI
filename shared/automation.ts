@@ -45,6 +45,7 @@ export type TaskRun = {
   startedAt: string;
   finishedAt: string | null;
   threadId: string | null;
+  backend?: 'codex' | 'dsh';
   turnId: string | null;
   reason: string | null;
   trigger: 'manual' | 'scheduled';

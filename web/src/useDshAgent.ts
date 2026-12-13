@@ -83,8 +83,10 @@ export function useDshAgent(hosts: Host[]) {
     })]);
     setCatalogReady(all=>({...all,[host]:true}));
   },[request]);
-  const select = useCallback((host:HostId,id:string)=>{
+  const select = useCallback((host:HostId,id:string,force=false)=>{
     const peer=peers.current.get(host);
+    const current=journals.current.get(key(host,id));
+    if(!force&&peer?.ready&&current&&followed.current.isConfirmed(host,id,peer))return Promise.resolve(dshHistory(current).messages);
     return followed.current.select(host,id,peer,async({previous,frames,assertCurrent})=>{
       const check=()=>{
         assertCurrent();
@@ -106,6 +108,11 @@ export function useDshAgent(hosts: Host[]) {
         journal=prependDshPage(journal,older);
       }
       if(journal.hasMore&&!journal.records.some(e=>e.type==='turn/start'||e.type==='turn/end'))throw Error('DSH_HISTORY_LIMIT');
+      // Reconnect snapshots may overlap already loaded older pages. Keep
+      // that prefix only when the native journal proves continuity.
+      const cached=journals.current.get(key(host,id));
+      if(cached&&journal.hasMore&&journal.records.length&&cached.records.some(e=>e.seq===journal.records[0].seq)&&Number(cached.records[0]?.seq)<Number(journal.records[0].seq))
+        journal=prependDshPage(journal,cached);
       for(const f of frames)journal=dshFrame(journal,f);
       return apply(host,id,journal);
     });
@@ -134,6 +141,13 @@ export function useDshAgent(hosts: Host[]) {
     const timer=window.setInterval(()=>{
       const {visible,busy}=retention.current;
       const state=followState.current;
+      for(const [host,peer] of peers.current){
+        const id=followed.current.target(host);
+        if(!id||!peer.ready||!followed.current.needsSelection(host,id,peer))continue;
+        const c=state.conversations.find(row=>row.hostId===host&&row.id===id);
+        if((visible?.backend==='dsh'&&visible.hostId===host&&visible.id===id)||c?.running||c?.status==='running')
+          void select(host,id).catch(()=>{});
+      }
       const released=followed.current.sweepIdle((host,id)=>{
         if(busy||(visible?.backend==='dsh'&&visible.hostId===host&&visible.id===id)||!peers.current.get(host)?.ready)return true;
         const c=state.conversations.find(row=>row.hostId===host&&row.id===id);
@@ -146,7 +160,7 @@ export function useDshAgent(hosts: Host[]) {
       }
     },5000);
     return()=>clearInterval(timer);
-  },[request]);
+  },[request,select]);
   useEffect(()=>{
     setApprovals([]);
     setQuestions({});
@@ -193,7 +207,9 @@ export function useDshAgent(hosts: Host[]) {
         }else if(f.type==='questionCancelled'&&typeof f.eventId==='string'){
           const k=key(host,f.eventId);setQuestions(q=>{const next={...q};delete next[k];return next;});
         }else if(f.type==='sessionEnded'&&typeof f.sessionId==='string'){
-          const id=f.sessionId;setConversations(all=>all.map(c=>c.hostId===host&&c.id===id?{...c,syncPending:true}:c));
+          const id=f.sessionId;
+          if(followed.current.ended(host,id,peer))
+            setConversations(all=>all.map(c=>c.hostId===host&&c.id===id?{...c,syncPending:true}:c));
         }else if(f.type==='session'&&typeof f.sessionId==='string'){
           if(followed.current.target(host)!==f.sessionId)return;
           const j=journals.current.get(key(host,f.sessionId));
@@ -284,13 +300,22 @@ export function useDshAgent(hosts: Host[]) {
     for(const file of images){if(options.signal?.aborted)throw Error('UPLOAD_CANCELLED');parts.push({type:'image',mediaType:file.type,data:await encodeFile(file),name:file.name||'image'});received+=file.size;options.onUploadProgress?.(received,total);}
     if(options.signal?.aborted)throw Error('UPLOAD_CANCELLED');
     options.onUploadsDone?.();
-    const wasRunning=dshHistory(journals.current.get(key(host,id))??{records:[],cursor:-1,hasMore:false,projections:{},attempt:null}).running;
-    if(parts.length)await request(host,'prompt',{sessionId:id,requestId:crypto.randomUUID(),mode:options.followUpMode==='queue'?'queue':'steer',content:parts},60_000);
+    let wasRunning=false;
+    if(parts.length){
+      // Uploads may outlast the initial follow; capture the actual journal
+      // boundary immediately before the one native prompt mutation.
+      await select(host,id);
+      const journal=journals.current.get(key(host,id));
+      if(!journal)throw Error('DSH_HISTORY_UNAVAILABLE');
+      wasRunning=dshHistory(journal).running;
+      options.onDshPrompt?.(journal.cursor,message);
+      await request(host,'prompt',{sessionId:id,requestId:crypto.randomUUID(),mode:options.followUpMode==='queue'?'queue':'steer',content:parts},60_000);
+    }
     if(options.goal){try{await request(host,'goal',{sessionId:id,action:'set',objective:options.goal});}catch(e){if(!parts.length)throw e;return {threadId:id,queued:false,goalFailed:true};}}
     return {threadId:id,queued:wasRunning&&options.followUpMode==='queue'};
   };
   const compactThread=async(host:HostId,id:string)=>{const k=key(host,id);setCompactions(all=>({...all,[k]:'starting'}));
-    try{await request(host,'compact',{sessionId:id},125_000);setCompactions(all=>({...all,[k]:'completed'}));await select(host,id);}
+    try{await request(host,'compact',{sessionId:id},125_000);setCompactions(all=>({...all,[k]:'completed'}));await select(host,id,true);}
     catch(e){setCompactions(all=>({...all,[k]:'unconfirmed'}));throw e;}};
   const readImage=useCallback(async(host:HostId,id:string,attachmentId:string):Promise<Blob>=>{
     const result=obj(await request(host,'attachment',{sessionId:id,attachmentId})),a=obj(result.attachment);
