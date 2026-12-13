@@ -65,7 +65,7 @@ function Restore-Code($changes) {
 if ($Action -eq 'Rollback') {
   Assert-ServicesStopped
   if (-not (Test-Path -LiteralPath $receipt -PathType Leaf)) { throw 'No rollback receipt.' }
-  Restore-Code @(Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json)
+  Restore-Code (ConvertFrom-Json -InputObject (Get-Content -LiteralPath $receipt -Raw))
   Write-Output 'Host code restored; private state unchanged.'
   return
 }
