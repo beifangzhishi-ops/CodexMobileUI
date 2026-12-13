@@ -31,7 +31,7 @@ function Resolve-SafePath([string]$base,[string]$relative) {
 function Assert-ServicesStopped {
   $lines = & netstat.exe -ano -p tcp
   if ($LASTEXITCODE -ne 0) { throw 'Unable to verify listener state.' }
-  if (@($lines | Where-Object { $_ -match '^\s*TCP\s+\S+:(4191|48889)\s+\S+\s+LISTENING\s+\d+\s*$' }).Count) { throw 'Gateway or Web Agent is still listening. Stop verified owners before updating.' }
+  if (@($lines | Where-Object { $_ -match '^\s*TCP\s+(?:\S+:48889|(?:127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\[::\]):4191)\s+\S+\s+LISTENING\s+\d+\s*$' }).Count) { throw 'Gateway or Web Agent is still listening. Stop verified owners before updating.' }
 }
 function Get-Manifest {
   if (-not (Test-Path -LiteralPath $bundle -PathType Container) -or ((Get-Item -LiteralPath $bundle).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Missing or linked stage.' }
