@@ -62,3 +62,17 @@ test('idle history can be released without touching an active, running or pendin
   await follow.select('third','loading',connection,async()=>[]);
   assert.deepEqual(follow.sweepIdle(retain,61,30),[]);
 });
+
+test('revisiting an idle-released or failed follow reacquires a native snapshot',async()=>{
+  const follow=new DshFollow(),connection={};
+  assert.equal(follow.needsSelection('6v','a',connection),true);
+  await assert.rejects(follow.select('6v','a',connection,async()=>{throw Error('FAILED');}),/FAILED/);
+  assert.equal(follow.needsSelection('6v','a',connection),true);
+  await follow.select('6v','a',connection,async()=>[]);
+  assert.equal(follow.needsSelection('6v','a',connection),false);
+  follow.sweepIdle(()=>false,0,30);follow.sweepIdle(()=>false,30,30);
+  assert.equal(follow.needsSelection('6v','a',connection),true);
+  await follow.select('6v','a',connection,async()=>[]);
+  follow.disconnect('6v',connection);
+  assert.equal(follow.needsSelection('6v','a',connection),true);
+});

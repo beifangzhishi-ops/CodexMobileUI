@@ -10,7 +10,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { validHostId } from './types';
-import type { AgentBackend, Conversation, HostId } from './types';
+import type { AgentBackend, Conversation, ConversationRef, HostId } from './types';
+import { conversationIdentityKey as uiThreadKey } from './agentIdentity';
 import { obj, type NativeProject } from './nativeProtocol';
 import { fetchSidebarPins, setSidebarPin, parseSidebarPins, type SidebarPin,
   type SidebarPinsSnapshot } from './sidebarPins';
@@ -76,12 +77,12 @@ type Theme = 'dark' | 'light';
 type ViewMode = 'chat' | 'tasks';
 type RenameLocation = 'pinned' | 'project' | 'recent';
 type InlineRename = {
-  hostId: HostId; threadId: string; location: RenameLocation;
+  hostId: HostId; threadId: string; backend:AgentBackend; location: RenameLocation;
   original: string; draft: string; saving: boolean;
 };
 type IconProps = { size?: number; className?: string };
 type ContextMenu = ContextTarget & { x: number; y: number; page: 'main' | 'projects' };
-type RenameTarget = { kind: 'thread' | 'project'; hostId: HostId; id: string; original: string };
+type RenameTarget = { kind: 'thread' | 'project'; hostId: HostId; id: string; backend: AgentBackend; original: string };
 type ChatFind = { key: string; query: string; current: number };
 
 function ToolBrandIcon({ logo }: { logo?: ToolLogo }) {
@@ -196,8 +197,8 @@ export default function DesktopApp() {
   const globalRules=useGlobalRules(globalRulesOpen);
 
 
-  const getProjectName = (id: string | null, hostId?: HostId) =>
-    projects.find((p) => p.id === id && (!hostId || p.hostId === hostId))?.name ?? null;
+  const getProjectName = (id: string | null, hostId: HostId, backend:AgentBackend) =>
+    projects.find((p) => p.id === id && p.hostId === hostId && p.agent===backend)?.name ?? null;
   const [activeId, setActiveId] = useState<string | null>(null);
   const [newChatId, setNewChatId] = useState(localMessageId);
   const [sidePanelFor, setSidePanelFor] = useState<string | null>(null);
@@ -356,7 +357,7 @@ export default function DesktopApp() {
   const searchRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const documentRef = useRef<HTMLInputElement>(null);
-  const active = conversations.find((item) => conversationKey(item.hostId, item.id) === activeId) ?? null;
+  const active = conversations.find((item) => uiThreadKey(item) === activeId) ?? null;
   const turnActivity = useMemo(() => collectTurnActivity(active?.messages ?? [], active?.running ? active.activeTurnId : null, active?.runningSinceMs),
     [active?.messages, active?.running, active?.activeTurnId, active?.runningSinceMs]);
   const turnExpansion = useTurnActivityExpansion(activeId ?? '');
@@ -386,13 +387,13 @@ export default function DesktopApp() {
   const activeDshQuestions = active && dshActive ? dshQuestions.filter(q =>
     q.hostId === active.hostId && q.sessionId === active.id) : [];
   const waitingThreads = new Set([
-    ...live.approvals.filter(a => !a.submitted).map(a => conversationKey(a.hostId, a.threadId)),
-    ...dshQuestions.map(q => conversationKey(q.hostId, q.sessionId)),
+    ...live.approvals.filter(a => !a.submitted).map(a => uiThreadKey({hostId:a.hostId,id:a.threadId,backend:a.source})),
+    ...dshQuestions.map(q => uiThreadKey({hostId:q.hostId,id:q.sessionId,backend:'dsh'})),
   ]);
   const waitingSideParents = new Set<string>();
   if (waitingThreads.size) for (const thread of conversations) {
-    if (thread.attachedToThreadId && waitingThreads.has(conversationKey(thread.hostId, thread.id))) {
-      waitingSideParents.add(conversationKey(thread.hostId, thread.attachedToThreadId));
+    if (thread.attachedToThreadId && waitingThreads.has(uiThreadKey(thread))) {
+      waitingSideParents.add(uiThreadKey({...thread,id:thread.attachedToThreadId}));
     }
   }
   const sideWaiting = !!activeId && waitingSideParents.has(activeId);
@@ -443,7 +444,7 @@ export default function DesktopApp() {
     }));
   }, [currentHost, currentQuota]);
   const currentProject = active ? active.project : newProject;
-  const landingProjectName = !active ? getProjectName(newProject, currentHost) ?? undefined : undefined;
+  const landingProjectName = !active ? getProjectName(newProject, currentHost,currentBackend) ?? undefined : undefined;
   // Each unsent draft is scoped to its explicit execution target.
   const newDraftKey = (host:HostId,project:string|null,backend:AgentBackend)=>'new:'+JSON.stringify([host,project,backend]);
   const draftKey = activeId ? 'thread:' + activeId : newDraftKey(newHost,newProject,newBackend);
@@ -540,7 +541,7 @@ export default function DesktopApp() {
   const desiredEffort = active ? active.reasoningEffort : effortByHost[modelPreferenceKey];
   const effectiveEffort = desiredEffort && availableEfforts.includes(desiredEffort)
     ? desiredEffort : selectedModel?.defaultEffort ?? '';
-  const modelChangePending = Boolean(active && modelWorkingFor === conversationKey(active.hostId, active.id));
+  const modelChangePending = Boolean(active && modelWorkingFor === uiThreadKey(active));
   function applyModelSelection(modelId: string, effort: string) {
     if (!active) {
       setModelByHost((current) => ({ ...current, [modelPreferenceKey]: modelId }));
@@ -549,25 +550,26 @@ export default function DesktopApp() {
     }
     if (modelChangePending) return;
     const threadId = active.id, hostId = active.hostId;
-    const key = conversationKey(hostId, threadId);
+    const key = uiThreadKey(active);
     if (active.model === modelId && active.reasoningEffort === effort) return;
     setModelWorkingFor(key);
-    void live.setThreadModel(hostId, threadId, modelId, effort).then(() => {
-      live.clearContextUsage(hostId, threadId);
+    void live.setThreadModel(active, modelId, effort).then(() => {
+      if(active.backend==='codex')live.clearContextUsage(hostId, threadId);
     }).catch(() => setNotice('模型或思考强度切换未确认，请刷新会话核对后重试')).finally(() => {
       setModelWorkingFor((value) => value === key ? null : value);
     });
   }
-  const activeGoal = active ? live.goals[currentHost + ':' + active.id] : null;
-  const activeQueue = active ? live.queues[currentHost + ':' + active.id] ?? [] : [];
-  const contextUsage = active ? live.contextUsages[conversationKey(active.hostId, active.id)] : null;
+  const activeNativeState=active?live.threadState(active):null;
+  const activeGoal = activeNativeState?.goal??null;
+  const activeQueue = activeNativeState?.queue??[];
+  const contextUsage = activeNativeState?.contextUsage??null;
   const contextPercent = contextUsage ? contextUsagePercent(contextUsage) : null;
-  const compactPhase = active ? live.compactions[conversationKey(active.hostId, active.id)] : undefined;
+  const compactPhase = activeNativeState?.compaction;
   const compacting = compactionBusy(compactPhase);
   const displayedGoal = active ? activeGoal?.objective ?? '' : goal;
   const isRunning = active?.running === true;
   const { scrollerRef, contentRef, showJump, onScroll: onMessageScroll, jumpToLatest, resumeToLatest, pauseFollowing } =
-    useFollowLatest(view === 'chat' && active ? conversationKey(active.hostId, active.id) : null,
+    useFollowLatest(view === 'chat' && active ? uiThreadKey(active) : null,
       active?.messages, visibleLocalSubmissions, isRunning, live.agentActivityRevision);
   useEffect(() => { setPublicationTarget(null); }, [active?.hostId, active?.id]);
   function openAssistantFile(path: string, linkIndex: number, itemId?: string) {
@@ -593,9 +595,9 @@ export default function DesktopApp() {
     });
     return () => { liveEffect = false; };
   }, [dshActive, currentHost, live.status[currentHost]]);
-  const permissionKey = active ? conversationKey(active.hostId, active.id) : null;
+  const permissionKey = active ? uiThreadKey(active) : null;
   const nextPermission = permissionKey ? nextPermissions[permissionKey] : undefined;
-  const currentPermission = permissionKey ? live.threadPermissions[permissionKey] : permission;
+  const currentPermission = permissionKey ? activeNativeState?.permission : permission;
   const selectedPermission = nextPermission ?? currentPermission;
   const CurrentPermissionIcon = permissionIcons[selectedPermission ?? 'custom'];
   const connected = currentStatus === 'online';
@@ -969,13 +971,14 @@ export default function DesktopApp() {
     clearImages(); setPopup(null); setGoal(''); setPlan(false); closeOnMobile();
     window.setTimeout(() => composeRef.current?.focus(), 0);
   }
-  function chooseConversation(hostId: HostId, id: string, searchHit?: Conversation) {
-    const item = conversations.find((c) => c.hostId === hostId && c.id === id) ?? searchHit;
+  function chooseConversation(hostId: HostId, id: string, searchHit?: Conversation, backend?:AgentBackend) {
+    const matches=conversations.filter(c=>c.hostId===hostId&&c.id===id&&(!backend||c.backend===backend)&&(!searchHit||c.backend===searchHit.backend));
+    const item=matches.length===1?matches[0]:matches.length===0?searchHit:undefined;
     if (!item) return;
-    navigationKey.current = 'thread:' + conversationKey(hostId, id);
+    navigationKey.current = 'thread:' + uiThreadKey(item);
     setNewBackend(item.backend);
-    setActiveId(conversationKey(hostId, id)); setNewHost(item.hostId); setNewProject(item.project);
-    setSidePanelFor((old) => old === conversationKey(hostId, id) ? old : null);
+    setActiveId(uiThreadKey(item)); setNewHost(item.hostId); setNewProject(item.project);
+    setSidePanelFor((old) => old === uiThreadKey(item) ? old : null);
     setUnreadThreads((old) => {
       if (!old[conversationKey(hostId, id)]) return old;
       const next = { ...old };
@@ -983,10 +986,10 @@ export default function DesktopApp() {
       return next;
     });
     setView('chat'); setPopup(null); setSearchOpen(false); setRenaming(false); clearImages();
-    setChatFind((old) => old?.key === conversationKey(hostId, id) ? old : null);
-    void live.select(item.hostId, id, searchHit).then((messages) => {
+    setChatFind((old) => old?.key === uiThreadKey(item) ? old : null);
+    void live.select(item, searchHit).then((messages) => {
       setOptimisticSubmissions((old) => reconcileOptimisticAfterRead(
-        old, 'thread:' + conversationKey(item.hostId, id), messages));
+        old, 'thread:' + uiThreadKey(item), messages));
     }).catch(() => setNotice('读取该电脑的实际聊天记录失败，请检查连接后刷新'));
     closeOnMobile();
   }
@@ -996,7 +999,7 @@ export default function DesktopApp() {
     if (!node) return null;
     return contextTargetFromAttributes(node.dataset.contextKind ?? null,
       node.dataset.contextHost ?? null, node.dataset.contextId ?? null, node.dataset.contextOrigin,
-      node.dataset.contextItem, node.dataset.contextLinkIndex);
+      node.dataset.contextItem, node.dataset.contextLinkIndex,node.dataset.contextBackend);
   }
   function openContext(target: ContextTarget, x: number, y: number) {
     setPopup(null);
@@ -1065,9 +1068,9 @@ export default function DesktopApp() {
     void copyToClipboard(value).then(() => setNotice(label + '已复制'))
       .catch(() => setNotice('无法访问剪贴板，请检查系统权限'));
   }
-  function openChatFind(hostId: HostId, id: string) {
-    chooseConversation(hostId, id);
-    setChatFind({ key: conversationKey(hostId, id), query: '', current: -1 });
+  function openChatFind(ref:ConversationRef) {
+    chooseConversation(ref.hostId,ref.id,undefined,ref.backend);
+    setChatFind({ key: uiThreadKey(ref), query: '', current: -1 });
   }
   function beginContextRename(target: RenameTarget) {
     setRenameTarget(target);
@@ -1082,7 +1085,7 @@ export default function DesktopApp() {
     if (name === target.original) { setRenameTarget(null); return; }
     setContextBusy(true);
     try {
-      if (target.kind === 'thread') await live.renameThread(target.hostId, target.id, name);
+      if (target.kind === 'thread') await live.renameThread(target, name);
       else {
         await live.request(target.hostId, 'project/update', { projectId: target.id, name });
         await live.refresh(target.hostId,projects.find(p=>p.hostId===target.hostId&&p.id===target.id)?.agent);
@@ -1091,21 +1094,20 @@ export default function DesktopApp() {
     } catch { setNotice('服务器未确认重命名，请刷新后核对'); }
     finally { setContextBusy(false); }
   }
-  async function modifyThread(target: { hostId: HostId; id: string }, action: 'archive' | 'delete' | 'move',
+  async function modifyThread(target: ConversationRef, action: 'archive' | 'delete' | 'move',
     projectId?: string) {
     if (contextBusy) return;
-    const item = conversations.find((c) => c.hostId === target.hostId && c.id === target.id);
+    const item = conversations.find((c) => c.hostId === target.hostId && c.id === target.id && c.backend===target.backend);
     if (!item) { setNotice('对话不存在或尚未同步'); return; }
     if (action === 'delete' && !window.confirm('确认永久删除这条聊天？此操作无法撤销。')) return;
     setContextBusy(true);
     try {
-      if (action === 'archive') await live.request(target.hostId,
-        item.archived ? 'thread/unarchive' : 'thread/archive', { threadId: target.id });
-      else if (action === 'delete') await live.request(target.hostId, 'thread/delete', { threadId: target.id });
-      else await live.moveThread(target.hostId, target.id, projectId ?? '');
+      if (action === 'archive') await live.archiveThread(target,!item.archived);
+      else if (action === 'delete') await live.deleteThread(target);
+      else {if(target.backend!=='codex')throw Error('DSH_OPERATION_UNSUPPORTED');await live.moveThread(target.hostId, target.id, projectId ?? '');}
       if (action === 'delete') live.forgetDeletedThread(target.hostId, target.id);
       if ((action === 'delete' || action === 'archive') &&
-          activeId === conversationKey(target.hostId, target.id)) createNewChat(target.hostId);
+          activeId === uiThreadKey(target)) createNewChat(target.hostId);
       await live.refresh(target.hostId).catch(() =>
         setNotice(action === 'move' ? '已移动对话，列表刷新失败' : '操作已确认，列表刷新失败'));
     } catch { setNotice('服务器未确认该操作，请刷新列表核对后重试'); }
@@ -1227,11 +1229,11 @@ export default function DesktopApp() {
       onUploadProgress: (received, total) =>
         setUploadProgress(total > 0 ? Math.round(received / total * 100) : null),
       onCreated: (threadId) => {
-        const newKey = 'thread:' + conversationKey(sendingHost, threadId);
+        const newKey = 'thread:' + uiThreadKey({hostId:sendingHost,id:threadId,backend:currentBackend});
         const stillViewingSend = navigationKey.current === sendingSubmissionKey;
         if (stillViewingSend) {
           navigationKey.current = newKey;
-          setActiveId(conversationKey(sendingHost, threadId));
+          setActiveId(uiThreadKey({hostId:sendingHost,id:threadId,backend:currentBackend}));
         }
         draftRevisions.current[newKey] = stillViewingSend ? draftRevisions.current[sendingKey] ?? sendingRevision : sendingRevision;
         setDrafts((items) => ({ ...items, [newKey]: items[newKey] ?? (stillViewingSend ? items[sendingKey] : value) ?? value }));
@@ -1242,15 +1244,15 @@ export default function DesktopApp() {
           ? { ...item, key: newKey } : item));
       },
       onAccepted: (threadId, turnId, steered) => {
-        const acceptedKey = 'thread:' + conversationKey(sendingHost, threadId);
+        const acceptedKey = 'thread:' + uiThreadKey({hostId:sendingHost,id:threadId,backend:currentBackend});
         setOptimisticSubmissions((old) => old.map((item) => item.id === localId
           ? { ...item, key: acceptedKey, turnId, steered } : item));
       },
     }).then((result) => {
-        const resultKey = 'thread:' + conversationKey(sendingHost, result.threadId);
+        const resultKey = 'thread:' + uiThreadKey({hostId:sendingHost,id:result.threadId,backend:currentBackend});
         const stillViewingSend = navigationKey.current === sendingSubmissionKey ||
           navigationKey.current === resultKey;
-        if (stillViewingSend) setActiveId(conversationKey(sendingHost, result.threadId));
+        if (stillViewingSend) setActiveId(uiThreadKey({hostId:sendingHost,id:result.threadId,backend:currentBackend}));
         setDrafts((items) => {
           const next = { ...items };
           for (const key of new Set([sendingKey, resultKey])) {
@@ -1316,7 +1318,7 @@ export default function DesktopApp() {
   function stopTurn() {
     if (!active?.activeTurnId || composerBusy) return;
     setStopping(true);
-    void live.interrupt(active.hostId, active.id)
+    void live.interrupt(active)
       .catch(() => setNotice('停止状态未确认，请刷新核对'))
       .finally(() => setStopping(false));
   }
@@ -1335,7 +1337,7 @@ export default function DesktopApp() {
       setNotice('权限将在下次从输入框启动轮次时应用');
     } else if (active) {
       setPendingPermission(mode);
-      void live.setThreadPermission(active.hostId, active.id, mode)
+      void live.setThreadPermission(active, mode)
         .then(() => setPopup((opened) => opened === 'permission' ? null : opened))
         .catch(() => setNotice('服务器未确认权限变更，当前勾选保留原模式；请刷新会话核对'))
         .finally(() => setPendingPermission(null));
@@ -1353,16 +1355,16 @@ export default function DesktopApp() {
         backend: currentBackend,
         model: selectedModel?.id, effort: effectiveEffort || undefined,
         permissionMode: permission, goal: objective,
-        onCreated: (id) => setActiveId(conversationKey(currentHost, id)),
+        onCreated: (id) => setActiveId(uiThreadKey({hostId:currentHost,id,backend:currentBackend})),
       }).then(({ threadId }) => {
-        setActiveId(conversationKey(currentHost, threadId));
+        setActiveId(uiThreadKey({hostId:currentHost,id:threadId,backend:currentBackend}));
         setGoal(''); setGoalEditor(false);
       }).catch(() => setNotice('目标设置结果未确认，请刷新电脑会话核对后再重试'))
         .finally(() => { sendBusy.current = false; setGoalWorking(false); setSubmitting(false); });
       return;
     }
     setGoalWorking(true);
-    void live.setGoal(active.hostId, active.id, objective).then(() => setGoalEditor(false))
+    void live.setGoal(active, objective).then(() => setGoalEditor(false))
       .catch(() => setNotice('服务器未确认目标更新，请刷新核对'))
       .finally(() => setGoalWorking(false));
   }
@@ -1370,7 +1372,7 @@ export default function DesktopApp() {
     if (!active) { setGoal(''); setGoalEditor(false); return; }
     if (goalWorking) return;
     setGoalWorking(true);
-    void live.clearGoal(active.hostId, active.id).then(() => setGoalEditor(false))
+    void live.clearGoal(active).then(() => setGoalEditor(false))
       .catch(() => setNotice('服务器未确认清除目标'))
       .finally(() => setGoalWorking(false));
   }
@@ -1407,12 +1409,12 @@ export default function DesktopApp() {
   function beginInlineRename(item: SidebarConversation, location: RenameLocation) {
     if (mobileLayout() || inlineRenameBusy.current) return;
     setPopup(null);
-    setInlineRename({ hostId: item.hostId, threadId: item.id,
+    setInlineRename({ hostId: item.hostId, threadId: item.id, backend:item.backend,
       location, original: item.title, draft: item.title, saving: false });
   }
   function saveInlineRename(item: SidebarConversation, location: RenameLocation, value: string) {
     const editing = inlineRename;
-    if (!editing || editing.hostId !== item.hostId || editing.threadId !== item.id ||
+    if (!editing || editing.hostId !== item.hostId || editing.threadId !== item.id || editing.backend!==item.backend ||
         editing.location !== location || inlineRenameBusy.current) return;
     const name = value.replace(/\s+/g, ' ').trim();
     if (name === editing.original.replace(/\s+/g, ' ').trim()) {
@@ -1426,7 +1428,7 @@ export default function DesktopApp() {
     }
     inlineRenameBusy.current = true;
     setInlineRename((current) => current ? { ...current, draft: value, saving: true } : current);
-    void live.renameThread(item.hostId, item.id, name).then(() => setInlineRename(null))
+    void live.renameThread(item, name).then(() => setInlineRename(null))
       .catch(() => {
         setNotice('电脑未确认重命名，请修改或重试');
         setInlineRename((current) => current ? { ...current, saving: false } : current);
@@ -1435,14 +1437,15 @@ export default function DesktopApp() {
   }
   function conversationRow(item: SidebarConversation, nested = false, location: RenameLocation = 'recent') {
     const key = conversationKey(item.hostId, item.id);
-    const waitingLabel = waitingThreads.has(key) ? '等待你的审批或回答'
-      : waitingSideParents.has(key) ? '旁路对话等待你的审批或回答' : '';
+    const uiKey=uiThreadKey(item);
+    const waitingLabel = waitingThreads.has(uiKey) ? '等待你的审批或回答'
+      : waitingSideParents.has(uiKey) ? '旁路对话等待你的审批或回答' : '';
     const pinned = pinnedIds.includes(key);
     const completed = completedThreadIds.includes(key);
     const editingHere = inlineRename?.hostId === item.hostId &&
-      inlineRename.threadId === item.id && inlineRename.location === location;
-    return <div key={key} className={'conversation-row-wrap context-press-target' + (nested ? ' nested' : '') + (item.archived ? ' is-archived' : '')}
-      data-context-kind="thread" data-context-host={item.hostId} data-context-id={item.id}>
+      inlineRename.threadId === item.id && inlineRename.backend===item.backend && inlineRename.location === location;
+    return <div key={uiKey} className={'conversation-row-wrap context-press-target' + (nested ? ' nested' : '') + (item.archived ? ' is-archived' : '')}
+      data-context-kind="thread" data-context-host={item.hostId} data-context-id={item.id} data-context-backend={item.backend}>
       <button className={'conversation-completion' + (completed ? ' is-completed' : '')}
         type="button" role="checkbox" aria-checked={completed}
         title={completed ? '标记为未完成' : '标记为完成'}
@@ -1457,7 +1460,7 @@ export default function DesktopApp() {
         </span>
       </button>
       {editingHere ? <div className={'conversation-row conversation-rename-row' + (nested ? ' nested' : '') +
-        (activeId === key ? ' is-selected' : '')}>
+        (activeId === uiKey ? ' is-selected' : '')}>
         <span className="conversation-name is-editing">
           <input className="conversation-inline-input" ref={inlineRenameInputRef} type="text"
             aria-label={'重命名聊天：' + item.title} autoFocus maxLength={80}
@@ -1479,8 +1482,8 @@ export default function DesktopApp() {
             <StatusMark status={unreadThreads[key] && item.status !== 'running' ? 'unread' : item.status} />}
         </span>
       </div> : <button className={'conversation-row' + (nested ? ' nested' : '') +
-        (activeId === key ? ' is-selected' : '')}
-        onClick={() => chooseConversation(item.hostId, item.id)}>
+        (activeId === uiKey ? ' is-selected' : '')}
+        onClick={() => chooseConversation(item.hostId, item.id,undefined,item.backend)}>
         <span className="conversation-name" onDoubleClick={(event) => {
           event.preventDefault(); event.stopPropagation(); beginInlineRename(item, location);
         }}>{item.title}</span>
@@ -1538,7 +1541,7 @@ export default function DesktopApp() {
   function projectRow(project: NativeProject) {
     const key = conversationKey(project.hostId, project.id);
     const children = sidebarConversations.filter(item => item.project === project.id &&
-      item.hostId === project.hostId && !item.archived &&
+      item.hostId === project.hostId && item.backend===project.agent && !item.archived &&
       !pinnedIds.includes(conversationKey(item.hostId,item.id)));
     return renderProjectRow({ key, name: project.name, metadata: project.hostId+' · '+(project.agent==='dsh'?'DSH':'Codex'),
       pin: { type: 'project', hostId: project.hostId, id: project.id }, pinned: pinnedProjectIds.includes(key),
@@ -1556,12 +1559,12 @@ export default function DesktopApp() {
     return null;
   }
   function forkFromTurn(conversation: Conversation, lastTurnId: string) {
-    const key = conversationKey(conversation.hostId, conversation.id);
+    const key = uiThreadKey(conversation);
     if (forkBusy.current) return;
     forkBusy.current = true;
     setForkingThread(key);
-    void live.forkThread(conversation.hostId, conversation.id, lastTurnId).then((newId) => {
-      setActiveId(conversationKey(conversation.hostId, newId));
+    void live.forkThread(conversation, lastTurnId).then((newId) => {
+      setActiveId(uiThreadKey({...conversation,id:newId}));
       setNewHost(conversation.hostId);
       setNewProject(conversation.project);
       setView('chat');
@@ -1593,7 +1596,7 @@ export default function DesktopApp() {
       if (editingThread) return;
       setEditingThread(true);
       const targetArchive = !active.archived;
-      void live.request(active.hostId, targetArchive ? 'thread/archive' : 'thread/unarchive', { threadId: active.id }).then(() => {
+      void live.archiveThread(active,targetArchive).then(() => {
         createNewChat(active.hostId);
         void live.refresh(active.hostId);
       }).catch(() => setNotice('归档操作结果未确认，请刷新该电脑的聊天记录核对'))
@@ -1603,7 +1606,7 @@ export default function DesktopApp() {
       if (editingThread || !window.confirm('确认永久删除当前电脑中的这条聊天？此操作无法撤销。')) return;
       setEditingThread(true);
       const hostId = active.hostId, threadId = active.id;
-      void live.request(hostId, 'thread/delete', { threadId }).then(() => {
+      void live.deleteThread(active).then(() => {
         live.forgetDeletedThread(hostId, threadId);
         createNewChat(hostId);
         void live.refresh(hostId);
@@ -1617,19 +1620,19 @@ export default function DesktopApp() {
     const name = renameDraft.replace(/\s+/g, ' ').trim();
     if (!name || [...name].length > 80) { setNotice('标题需要 1–80 字'); return; }
     setEditingThread(true);
-    void live.renameThread(active.hostId, active.id, name).then(() => {
+    void live.renameThread(active, name).then(() => {
       setRenaming(false); setPopup(null);
     }).catch(() => setNotice('电脑未确认改名，请刷新列表核对'))
       .finally(() => setEditingThread(false));
   }
 
   const contextThread = contextMenu?.kind === 'thread'
-    ? conversations.find((item) => item.hostId === contextMenu.hostId && item.id === contextMenu.id) : null;
+    ? conversations.find((item) => item.hostId === contextMenu.hostId && item.id === contextMenu.id && item.backend===contextMenu.backend) : null;
   const contextProject = contextMenu?.kind === 'project'
     ? projects.find((item) => item.hostId === contextMenu.hostId && item.id === contextMenu.id) : null;
   const contextMessage = contextMenu?.kind === 'message' && active?.hostId === contextMenu.hostId
     ? active.messages.find((item) => item.id === contextMenu.id) : null;
-  const chatFindMatches = active && chatFind?.key === conversationKey(active.hostId, active.id) &&
+  const chatFindMatches = active && chatFind?.key === uiThreadKey(active) &&
     chatFind.query.trim() ? active.messages.flatMap((message, index) =>
       message.content.toLocaleLowerCase().includes(chatFind.query.toLocaleLowerCase().trim()) ? [index] : []) : [];
   function advanceChatFind(direction: 1 | -1) {
@@ -1664,13 +1667,13 @@ export default function DesktopApp() {
   }
   function openSideChat() {
     if (!active || dshActive || active.attachedToThreadId) return;
-    const key = conversationKey(active.hostId, active.id);
+    const key = uiThreadKey(active);
     if (sidePanelFor === key) { setSidePanelFor(null); return; }
     const selection = window.getSelection();
     const selected = selection && selection.rangeCount && contentRef.current?.contains(selection.anchorNode) &&
       contentRef.current?.contains(selection.focusNode) ? selection.toString().trim().slice(0, 4000) : '';
     if (selected) {
-      const draftKey = key + ':new';
+      const draftKey = conversationKey(active.hostId,active.id) + ':new';
       const quote = selected.split('\n').map((line) => '> ' + line).join('\n');
       setSideDrafts((old) => ({ ...old, [draftKey]: quote + '\n\n' + (old[draftKey] ?? '') }));
     }
@@ -1797,7 +1800,7 @@ export default function DesktopApp() {
           <button className="top-icon" title={sidebarOpen ? '收起侧栏' : '展开侧栏'} aria-label={sidebarOpen ? '收起侧栏' : '展开侧栏'} onClick={() => setSidebarOpen((open) => !open)}>
             {sidebarOpen ? <PanelLeftClose size={21}/> : <PanelLeftOpen size={21}/>}
           </button>
-          <div className="top-title">{view === 'tasks' ? '定时任务' : getProjectName(currentProject, currentHost) ?? (active ? active.title : 'Codex')}<span className="title-secondary">{view === 'chat' ? ' / ' + currentHost : ''}</span></div>
+          <div className="top-title">{view === 'tasks' ? '定时任务' : getProjectName(currentProject, currentHost,currentBackend) ?? (active ? active.title : 'Codex')}<span className="title-secondary">{view === 'chat' ? ' / ' + currentHost : ''}</span></div>
         </div>
         <div className="topbar-right">
           <span className="preview-tag"><span className={'preview-dot ' + currentStatus} />{currentStatus === 'online' ? '已连接 ' + currentHost : currentStatus === 'connecting' ? '连接中' : '未连接 ' + currentHost}</span>
@@ -1817,9 +1820,9 @@ export default function DesktopApp() {
               <button onClick={() => actionForCurrent('copy')}><Copy size={16}/>复制对话 ID</button>
               <button disabled={editingThread || !!forkingThread || !latestForkableTurnId(active)}
                 onClick={() => actionForCurrent('fork')}>
-                <GitBranch size={16} className={forkingThread === conversationKey(active.hostId, active.id)
+                <GitBranch size={16} className={forkingThread === uiThreadKey(active)
                   ? 'control-spin' : undefined}/>
-                {forkingThread === conversationKey(active.hostId, active.id) ? '正在创建分支' : '从最近回复创建分支'}
+                {forkingThread === uiThreadKey(active) ? '正在创建分支' : '从最近回复创建分支'}
               </button>
               <button onClick={() => actionForCurrent('pin')}><Pin size={16}/>{pinnedIds.includes(conversationKey(active.hostId,active.id)) ? '取消置顶' : '置顶'}</button>
               <button disabled={editingThread} onClick={() => actionForCurrent('archive')}><Archive size={16}/>{active.archived ? '取消归档' : '归档'}</button>
@@ -1848,8 +1851,8 @@ export default function DesktopApp() {
           }}
           onNewChat={() => createNewChat()}/> :
         <div className={'chat-region' + (active ? ' has-conversation' : ' is-landing')}>
-          {active ? <div className="message-viewport" key={active.hostId + active.id}>
-            {chatFind?.key === conversationKey(active.hostId, active.id) && <div className="chat-find-bar">
+          {active ? <div className="message-viewport" key={uiThreadKey(active)}>
+            {chatFind?.key === uiThreadKey(active) && <div className="chat-find-bar">
               <Search size={17}/>
               <input autoFocus aria-label="查找当前对话内的消息" placeholder="查找此聊天中的文字"
                 value={chatFind.query} onChange={(event) =>
@@ -1865,17 +1868,17 @@ export default function DesktopApp() {
                 onClick={() => advanceChatFind(1)}><ArrowDown size={16}/></button>
               <button title="关闭当前对话查找" onClick={() => setChatFind(null)}><X size={17}/></button>
             </div>}
-            <div className="chat-context"><span><Monitor size={13}/>{active.hostId}</span>{active.project && <span><Folder size={13}/>{getProjectName(active.project, active.hostId)}</span>}<button className="context-refresh" onClick={() => void live.refresh(active.hostId).then(() => live.select(active.hostId, active.id)).then((messages) => {
+            <div className="chat-context"><span><Monitor size={13}/>{active.hostId}</span>{active.project && <span><Folder size={13}/>{getProjectName(active.project, active.hostId,active.backend)}</span>}<button className="context-refresh" onClick={() => void live.refresh(active.hostId).then(() => live.select(active)).then((messages) => {
               setOptimisticSubmissions((old) => reconcileOptimisticAfterRead(
-                old, 'thread:' + conversationKey(active.hostId, active.id), messages));
+                old, 'thread:' + uiThreadKey(active), messages));
             }).catch(() => setNotice('刷新失败，请检查连接'))}>刷新真实记录</button></div>
             <div className="message-scroller" ref={scrollerRef} onScroll={onMessageScroll}>
               <div className="messages-wrap" ref={contentRef}>
             {active.backend==='dsh'&&active.historyHasMore&&<div className="older-history"><button disabled={loadingOlder!==null} onClick={()=>{
-              const target=conversationKey(active.hostId,active.id);pauseFollowing();setLoadingOlder(target);
+              const target=uiThreadKey(active);pauseFollowing();setLoadingOlder(target);
               void live.dsh.loadOlder(active.hostId,active.id).catch(()=>setNotice('读取更早的原生记录失败，请重试'))
                 .finally(()=>setLoadingOlder(old=>old===target?null:old));
-            }}>{loadingOlder===conversationKey(active.hostId,active.id)?'正在读取更早记录…':'加载更早记录'}</button><span>仅显示已加载记录，当前对话查找也限于此范围</span></div>}
+            }}>{loadingOlder===uiThreadKey(active)?'正在读取更早记录…':'加载更早记录'}</button><span>仅显示已加载记录，当前对话查找也限于此范围</span></div>}
             {active.messages.map((message, index) => {
               const activity = turnActivity.get(message.turnId ?? '');
               const expanded = activity ? turnExpansion.expanded(activity) : true;
@@ -1908,7 +1911,7 @@ export default function DesktopApp() {
                 <article data-context-kind="message" data-message-index={index}
                 data-context-host={active.hostId} data-context-id={message.id}
                 className={'message message-' + message.role +
-                  (chatFind?.key === conversationKey(active.hostId, active.id) &&
+                  (chatFind?.key === uiThreadKey(active) &&
                     chatFind.current >= 0 && chatFindMatches[chatFind.current] === index ? ' chat-find-highlight' : '') +
                   (isTool ? ' message-command-activity' : '')}>
               {message.role === 'user' ? <div className="user-bubble">
@@ -1929,7 +1932,7 @@ export default function DesktopApp() {
                   {message.images.map(({ itemId, imageIndex }) =>
                     <MessageImage key={itemId + ':' + imageIndex}
                       hostId={active.hostId} threadId={active.id} itemId={itemId}
-                      imageIndex={imageIndex} readImage={live.readImage} onOpen={setImageViewer}/>)}
+                      imageIndex={imageIndex} readImage={dshActive?live.dsh.readImage:live.readImage} onOpen={setImageViewer}/>)}
                 </div> : null}
               </div> :
                 message.kind === 'turnError' ? <div className={'turn-error' + (message.failed ? ' activity-failed' : '')}
@@ -1989,7 +1992,7 @@ export default function DesktopApp() {
                 <button title="从此轮助手回复创建分支" aria-label="从此轮助手回复创建分支"
                   disabled={!!forkingThread}
                   onClick={() => message.turnId && forkFromTurn(active, message.turnId)}>
-                  <GitBranch size={16} className={forkingThread === conversationKey(active.hostId, active.id)
+                  <GitBranch size={16} className={forkingThread === uiThreadKey(active)
                     ? 'control-spin' : undefined}/>
                 </button>
                 {message.timestampMs && <span>{new Date(message.timestampMs).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</span>}
@@ -2028,7 +2031,7 @@ export default function DesktopApp() {
                 <button disabled={workingQueue === item.id} onClick={() => {
                   if (!active) return;
                   setWorkingQueue(item.id);
-                  void live.deleteQueued(active.hostId, active.id, item.id).catch(() => setNotice('队列操作未确认，请刷新'))
+                  void live.deleteQueued(active, item.id).catch(() => setNotice('队列操作未确认，请刷新'))
                     .finally(() => setWorkingQueue(null));
                 }}>移除</button>
               </div>)}
@@ -2044,7 +2047,7 @@ export default function DesktopApp() {
                 {active && activeGoal && ['paused', 'blocked', 'usageLimited'].includes(activeGoal.status) &&
                   <button disabled={goalWorking} onClick={() => {
                     setGoalWorking(true);
-                    void live.continueGoal(active.hostId, active.id).then(() => setGoalEditor(false))
+                    void live.continueGoal(active).then(() => setGoalEditor(false))
                       .catch(() => setNotice('目标继续状态未确认')).finally(() => setGoalWorking(false));
                   }}>继续目标</button>}
                 <button className="goal-save" disabled={goalWorking} onClick={saveGoal}>{goalWorking ? '保存中…' : '保存目标'}</button>
@@ -2164,8 +2167,8 @@ export default function DesktopApp() {
                         compactPhase !== 'unknown' && !active.messages.length ||
                         compactPhase !== 'unknown' && (isRunning || compacting || activeQueue.length > 0 || goalWorking)}
                       onClick={() => { if (!active) return;
-                        void (compactPhase === 'unknown' ? live.recheckCompaction(active.hostId, active.id)
-                          : live.compactThread(active.hostId, active.id)).catch(() => setNotice('压缩操作未完成，请查看上下文窗口状态'));
+                        void (compactPhase === 'unknown' ? live.recheckCompaction(active)
+                          : live.compactThread(active)).catch(() => setNotice('压缩操作未完成，请查看上下文窗口状态'));
                       }}>
                       {compactPhase === 'starting' || compactPhase === 'working' ? <span className="activity-spinner"/> : <Minimize2 size={16}/>}
                       {compactPhase === 'starting' || compactPhase === 'working' ? '正在压缩上下文' : compactPhase === 'unknown' ? '检查压缩结果' : '压缩上下文'}
@@ -2308,8 +2311,8 @@ export default function DesktopApp() {
               <p className="search-empty" role="status">{searchTerm ? '没有匹配的对话' : '没有最近对话'}</p>}
           </>}
           {searchResults.map(({ conversation: item, snippet }) => <button className="search-result"
-            key={conversationKey(item.hostId,item.id)} onClick={() => chooseConversation(item.hostId, item.id, item)}>
-            <FileText size={19}/><span><strong>{item.title}</strong>{snippet && <small>{snippet}</small>}<small>{item.hostId} · {item.backend === 'dsh' ? 'DSH' : 'Codex'} · {getProjectName(item.project, item.hostId) ?? '无项目'} · {dateLabel(item.updatedAt)}</small></span><ChevronRight size={17}/>
+            key={uiThreadKey(item)} onClick={() => chooseConversation(item.hostId, item.id, item)}>
+            <FileText size={19}/><span><strong>{item.title}</strong>{snippet && <small>{snippet}</small>}<small>{item.hostId} · {item.backend === 'dsh' ? 'DSH' : 'Codex'} · {getProjectName(item.project, item.hostId,item.backend) ?? '无项目'} · {dateLabel(item.updatedAt)}</small></span><ChevronRight size={17}/>
           </button>)}
           {threadSearch.bodyUnavailable && <p className="search-empty" role="status">DSH 正文索引不可用，当前仅搜索标题</p>}
           {threadSearch.truncated && <p className="search-empty">DSH 结果已达上限，请缩小关键词</p>}
@@ -2359,7 +2362,7 @@ export default function DesktopApp() {
           <div className="context-menu-caption">{contextThread.title}</div>
           {contextOption('重命名', Pencil, () =>
             beginContextRename({ kind: 'thread', hostId: contextThread.hostId,
-              id: contextThread.id, original: contextThread.title }))}
+              id: contextThread.id, backend:contextThread.backend, original: contextThread.title }))}
           {contextOption(pinnedIds.includes(conversationKey(contextThread.hostId, contextThread.id)) ?
             '取消置顶' : '置顶', Pin, () => void changePin({
             type: 'thread', hostId: contextThread.hostId, id: contextThread.id,
@@ -2373,7 +2376,7 @@ export default function DesktopApp() {
             <FolderInput size={16}/><span>移动到项目</span><ChevronRight size={16} className="context-menu-check"/>
           </button>}
           {contextOption('在聊天中查找', Search, () => {
-            openChatFind(contextThread.hostId, contextThread.id);
+            openChatFind(contextThread);
           })}
           <div className="context-menu-separator"/>
           {contextOption('分享', Share2, () =>
@@ -2382,7 +2385,7 @@ export default function DesktopApp() {
             threadLink(window.location.origin + window.location.pathname,
               contextThread.hostId, contextThread.id), '会话链接'))}
           {contextOption('复制对话 ID', Copy, () => copyContextText(contextThread.id, '对话 ID'))}
-          {contextOption(forkingThread === conversationKey(contextThread.hostId, contextThread.id)
+          {contextOption(forkingThread === uiThreadKey(contextThread)
             ? '正在从最近回复创建分支' : '从最近回复创建分支', GitBranch, () => {
             const turnId = latestForkableTurnId(contextThread);
             if (turnId) forkFromTurn(contextThread, turnId);
@@ -2409,7 +2412,7 @@ export default function DesktopApp() {
             }, !pinnedProjectIds.includes(conversationKey(contextProject.hostId, contextProject.id))))}
           {contextOption('重命名项目', Pencil, () =>
             beginContextRename({ kind: 'project', hostId: contextProject.hostId,
-              id: contextProject.id, original: contextProject.name }))}
+              id: contextProject.id, backend:contextProject.agent, original: contextProject.name }))}
           {contextOption('项目规则', FileText, () => {
             setSettingsProject({ hostId: contextProject.hostId, id: contextProject.id });
             setSettingsOpen(true); closeOnMobile();
@@ -2434,7 +2437,7 @@ export default function DesktopApp() {
           {contextOption('复制这条消息', Copy, () => copyContextText(contextMessage.content, '消息'),
             !contextMessage.content)}
           {contextMessage.role === 'user' && contextOption('复制到输入框', Pencil, () => {
-            const key = active ? 'thread:' + conversationKey(active.hostId, active.id) : '';
+            const key = active ? 'thread:' + uiThreadKey(active) : '';
             if (key) setDrafts((old) => ({ ...old, [key]: contextMessage.content }));
             composeRef.current?.focus();
           }, !contextMessage.content)}

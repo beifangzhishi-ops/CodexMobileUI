@@ -10,9 +10,16 @@ type Pending<T> = { id: string; connection: object | undefined; frames: unknown[
 export class DshFollow<T> {
   private readonly targets = new Map<string, string>();
   private readonly pending = new Map<string, Pending<T>>();
+  private readonly confirmed = new Map<string, {id:string;connection:object|undefined}>();
   private readonly idleSince = new Map<string, number>();
 
   target(host: string): string | undefined { return this.targets.get(host); }
+
+  /** Returning to a released, failed or disconnected follow requires a new snapshot. */
+  needsSelection(host:string,id:string,connection:object|undefined):boolean {
+    const current=this.pending.get(host)??this.confirmed.get(host);
+    return !current||current.id!==id||current.connection!==connection;
+  }
 
   select(host: string, id: string, connection: object | undefined, load: (input: FollowLoad) => Promise<T>): Promise<T> {
     this.idleSince.delete(host);
@@ -20,6 +27,7 @@ export class DshFollow<T> {
     if (existing?.id === id && existing.connection === connection) return existing.result;
     const previous = this.targets.get(host);
     this.targets.set(host, id);
+    this.confirmed.delete(host);
     const frames: unknown[] = [];
     // Register the new owner before issuing any asynchronous native requests.
     let resolve!: (value: T | PromiseLike<T>) => void, reject!: (error: unknown) => void;
@@ -30,7 +38,12 @@ export class DshFollow<T> {
       if (this.pending.get(host) !== entry) throw Error('DSH_SELECTION_SUPERSEDED');
     };
     void (async () => {
-      try { resolve(await load({ previous, frames, assertCurrent })); }
+      try {
+        const value=await load({ previous, frames, assertCurrent });
+        assertCurrent();
+        this.confirmed.set(host,{id,connection});
+        resolve(value);
+      }
       catch (error) { reject(error); }
       finally { if (this.pending.get(host) === entry) this.pending.delete(host); }
     })();
@@ -46,6 +59,7 @@ export class DshFollow<T> {
 
   disconnect(host: string, connection: object): void {
     if (this.pending.get(host)?.connection === connection) this.pending.delete(host);
+    if (this.confirmed.get(host)?.connection === connection) this.confirmed.delete(host);
     this.idleSince.delete(host);
   }
 
@@ -58,6 +72,7 @@ export class DshFollow<T> {
       if (since === undefined) { this.idleSince.set(host,now); continue; }
       if (now - since < graceMs) continue;
       this.targets.delete(host);
+      this.confirmed.delete(host);
       this.idleSince.delete(host);
       released.push([host,id]);
     }

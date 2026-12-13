@@ -1,12 +1,16 @@
 # Assemble a deployable Windows host bundle without any Android / Expo source.
 # Build the gateway first with `npm.cmd run build:gateway`.
 param(
-  [string]$OutputDirectory = '.tmp\mobile-host-release'
+  [string]$OutputDirectory = '.tmp\mobile-host-release',
+  [string]$SourceRoot = (Split-Path -Parent $PSScriptRoot)
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$root = Split-Path -Parent $PSScriptRoot
+$root = [IO.Path]::GetFullPath($SourceRoot)
+$revision = (& git -C $root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Host bundle requires a Git source revision.' }
+if ((& git -C $root status --porcelain --untracked-files=normal) -or $LASTEXITCODE -ne 0) { throw 'Host bundle requires a clean source checkout.' }
 $destination = if ([IO.Path]::IsPathRooted($OutputDirectory)) {
   [IO.Path]::GetFullPath($OutputDirectory)
 } else {
@@ -87,6 +91,7 @@ $package = [ordered]@{
   dependencies = @{ ws = $wsVersion }
 }
 $package | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $destination 'package.json') -Encoding utf8
+$revision | Set-Content -LiteralPath (Join-Path $destination 'HOST-REVISION.txt') -Encoding ascii
 @'
 CodexMobileUI Windows Host Runtime
 

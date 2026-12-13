@@ -41,7 +41,6 @@ export function useDshAgent(hosts: Host[]) {
   const retention = useRef<{visible:ConversationRef|null;busy:boolean}>({visible:null,busy:false});
   const followState = useRef({conversations,approvals,questions});
   followState.current={conversations,approvals,questions};
-  const setFollowVisibility=useCallback((visible:ConversationRef|null,busy:boolean)=>{retention.current={visible,busy};},[]);
   const request = useCallback((host: HostId, method: string, params: Record<string,unknown> = {}, timeout=30_000):Promise<unknown> => {
     const p=peers.current.get(host);
     if(!p?.ready||p.ws.readyState!==WebSocket.OPEN) return Promise.reject(Error('DSH_OFFLINE'));
@@ -106,6 +105,14 @@ export function useDshAgent(hosts: Host[]) {
       return apply(host,id,journal);
     });
   },[request,apply,control]);
+  const setFollowVisibility=useCallback((visible:ConversationRef|null,busy:boolean)=>{
+    retention.current={visible,busy};
+    if(visible?.backend!=='dsh')return;
+    const {hostId,id}=visible,peer=peers.current.get(hostId);
+    if(peer?.ready&&followed.current.needsSelection(hostId,id,peer))void select(hostId,id).catch(()=>{
+      setConversations(all=>all.map(c=>c.hostId===hostId&&c.id===id?{...c,syncPending:true}:c));
+    });
+  },[select]);
   const loadOlder=useCallback(async(host:HostId,id:string)=>{
     const k=key(host,id),base=journals.current.get(k),peer=peers.current.get(host);
     if(!base?.hasMore||!peer?.ready||followed.current.target(host)!==id)return;
@@ -125,7 +132,7 @@ export function useDshAgent(hosts: Host[]) {
       const released=followed.current.sweepIdle((host,id)=>{
         if(busy||(visible?.backend==='dsh'&&visible.hostId===host&&visible.id===id)||!peers.current.get(host)?.ready)return true;
         const c=state.conversations.find(row=>row.hostId===host&&row.id===id);
-        return !c||!!c.running||!!c.syncPending||state.approvals.some(a=>a.hostId===host&&a.threadId===id)||
+        return !c||!!c.running||c.status==='running'||!!c.syncPending||state.approvals.some(a=>a.hostId===host&&a.threadId===id)||
           Object.values(state.questions).some(q=>q.hostId===host&&q.sessionId===id);
       },Date.now(),30_000);
       for(const [host,id] of released){
@@ -158,7 +165,12 @@ export function useDshAgent(hosts: Host[]) {
         }
         if(f.type==='ready'){
           peer.ready=true;lease.ready();setStatus(s=>({...s,[host]:'online'}));
-          void refresh(host).then(()=>{if(!lease.current())return;const id=followed.current.target(host);if(id)return select(host,id);}).catch(()=>{});
+          void refresh(host).then(()=>{
+            if(!lease.current())return;
+            const visible=retention.current.visible;
+            const id=visible?.backend==='dsh'&&visible.hostId===host?visible.id:followed.current.target(host);
+            if(id&&followed.current.needsSelection(host,id,peer))return select(host,id);
+          }).catch(()=>{});
           void request(host,'models').then(v=>setModels(s=>({...s,[host]:dshModels(v)}))).catch(()=>{});
           void request(host,'permissions').then(v=>{
             const options=obj(v).options;

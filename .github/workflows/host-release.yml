@@ -22,6 +22,9 @@ jobs:
       - run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
       - run: npm run typecheck:gateway
       - run: npm run build:gateway
+      - name: Verify installer before packaging
+        shell: powershell
+        run: ./tests/host-bundle-install.test.ps1
       - name: Create host-only bundle and checksums
         shell: pwsh
         run: |

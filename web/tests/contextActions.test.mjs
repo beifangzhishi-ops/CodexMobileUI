@@ -5,6 +5,7 @@ import { contextTargetFromAttributes, gestureMoved, threadLink, threadFromLink,
 
 test('right-click/long-press target identity is bounded', () => {
   assert.deepEqual(contextTargetFromAttributes('thread', 'noha', 'id-1'), { kind: 'thread', hostId: 'noha', id: 'id-1' });
+  assert.deepEqual(contextTargetFromAttributes('thread','noha','id-1',null,null,null,'dsh'),{kind:'thread',hostId:'noha',id:'id-1',backend:'dsh'});
   assert.deepEqual(contextTargetFromAttributes('file', '6v', 'C:\\work\\result.png', 'assistant'),
     { kind: 'file', hostId: '6v', id: 'C:\\work\\result.png', origin: 'assistant' });
   assert.deepEqual(contextTargetFromAttributes('image', '6v', 'blob:http://localhost/example'),

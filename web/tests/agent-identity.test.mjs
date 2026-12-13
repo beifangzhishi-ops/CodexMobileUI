@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agentIdentity, sendBackend } from '../src/agentIdentity.ts';
+import { agentIdentity, sendBackend, conversationIdentityKey, nativeThreadState } from '../src/agentIdentity.ts';
 
 test('native catalog owns the backend even when an ID looks like another harness', () => {
   const id='session-12345678-1234-1234-1234-123456789abc';
@@ -18,6 +18,13 @@ test('native catalog owns the backend even when an ID looks like another harness
 });
 
 test('an ambiguous native identity is never guessed',()=>{
-  const identity=agentIdentity([{hostId:'6v',id:'same',backend:'codex'},{hostId:'6v',id:'same',backend:'dsh'}],[]);
+  const codex={hostId:'6v',id:'same',backend:'codex'},dsh={...codex,backend:'dsh'};
+  const identity=agentIdentity([codex,dsh],[]);
   assert.throws(()=>identity.conversation('6v','same'),/AGENT_IDENTITY_AMBIGUOUS/);
+  assert.equal(sendBackend(identity,'6v','same',null,'codex'),'codex');
+  assert.equal(sendBackend(identity,'6v','same',null,'dsh'),'dsh');
+  assert.notEqual(conversationIdentityKey(codex),conversationIdentityKey(dsh));
+  const sources={codex:{'6v:same':1},dsh:{'6v:same':2}};
+  assert.equal(nativeThreadState(sources,codex)['6v:same'],1);
+  assert.equal(nativeThreadState(sources,dsh)['6v:same'],2);
 });

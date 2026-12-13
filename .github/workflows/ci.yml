@@ -27,3 +27,12 @@ jobs:
         run: npm --prefix web run check && npm --prefix web run test
       - name: Compile web
         run: npm --prefix web run build
+  windows-host-install:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Git-version host install and recovery
+        shell: powershell
+        run: ./tests/host-bundle-install.test.ps1

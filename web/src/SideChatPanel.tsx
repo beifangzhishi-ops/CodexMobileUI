@@ -29,7 +29,7 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
   const input = useRef<HTMLTextAreaElement>(null);
   const hostId = source.hostId, sourceId = source.id;
   const online = live.status[hostId] === 'online';
-  const sides = live.conversations.filter((c) => c.hostId === hostId && c.attachedToThreadId === sourceId)
+  const sides = live.conversations.filter((c) => c.backend==='codex' && c.hostId === hostId && c.attachedToThreadId === sourceId)
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const hostApprovals = live.approvals.filter(a => a.source === 'codex' && a.hostId === hostId);
   const waiting = new Set(hostApprovals.filter(a => !a.submitted).map(a => a.threadId));
@@ -107,7 +107,7 @@ export function SideChatPanel({ source, live, pathHosts, drafts, setDraft, onClo
   async function stop() {
     if (busy.current || !selected || !side?.activeTurnId) return;
     busy.current = true; setStopping(true);
-    try { await live.interrupt(hostId, selected); }
+    try { await live.interrupt({hostId,backend:'codex',id:selected}); }
     catch { setError('停止未确认，请刷新记录。'); }
     finally { busy.current = false; setStopping(false); }
   }

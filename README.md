@@ -15,6 +15,7 @@ An unofficial self-hosted Android and browser client for Codex App Server and De
 - Independent host/Harness connection budgets, shared browser reconnect lifecycle, and idle DSH history subscription release.
 - On-demand older DSH journal pages, native project-creation receipts independent of rename confirmation, and backend-specific draft attachment validation.
 - Private-only Gateway production entry and verified single-root Host-only bundle updates; historical OAuth regression fixtures are test-only.
+- Git is the only durable version source for rebuildable code; Host-only installs record the source revision and do not retain rollback copies.
 - Host-local plugin and runtime management. Install the official npm release on the selected host and activate it on the next runtime start.
 - Global AGENTS synchronization per Harness and native project AGENTS editing.
 

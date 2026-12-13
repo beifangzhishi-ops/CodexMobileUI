@@ -56,7 +56,8 @@ On noha, download or transfer the verified bundle into a fresh directory under t
 
 - Run the staged scripts/install-host-bundle.ps1 with -Action Verify -BundleDirectory <stage> -Root <existing-root>. The manifest covers code only.
 - Confirm no active turns or scheduled runs, then stop only the verified Gateway and Web Agent. Leave the native App Server and private profiles in place.
-- Run the same script with -Action Apply. It backs up changed code, verifies installed hashes and leaves .env, .state and .runtime untouched.
-- Restart the same owned services and verify health, native catalogs and routing. If activation fails, stop the same services, run -Action Rollback against the same stage, and restart.
+- Run the same script with -Action Apply. It verifies installed hashes, records the source commit in HOST-REVISION.txt last and leaves .env, .state and .runtime untouched. No per-file backup or rollback receipt is created.
+- Restart the same owned services and verify health, native catalogs and routing. If activation fails, keep the affected services stopped, rebuild the previous known-good Git commit in a clean source worktree (or obtain its immutable release), and apply that verified bundle using the same installer. Do not keep a parallel backup history. Delete temporary staging after acceptance.
+- To rebuild a commit from before the Git revision marker was introduced, run the current packer with `-SourceRoot <clean-old-worktree>` after building Gateway in that worktree; it labels the bundle with the old worktree's actual commit. The current installer can then apply it.
 
 Noha does not pull the source repo. A private GitHub CLI login is needed only to download a published release. Never transfer private state or credentials.

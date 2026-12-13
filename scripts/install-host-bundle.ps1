@@ -1,7 +1,8 @@
 # Single-root, code-only host update. Stop only the verified Gateway and Web Agent
-# before Apply/Rollback; native App Server and private data remain in place.
+# before Apply; native App Server and private data remain in place.
+# Recovery is another verified install of a bundle rebuilt from a Git commit.
 param(
-  [ValidateSet('Verify','Apply','Rollback')][string]$Action = 'Verify',
+  [ValidateSet('Verify','Apply')][string]$Action = 'Verify',
   [Parameter(Mandatory=$true)][string]$BundleDirectory,
   [string]$Root = (Split-Path -Parent $PSScriptRoot)
 )
@@ -12,11 +13,9 @@ $bundle = [IO.Path]::GetFullPath($BundleDirectory).TrimEnd([char]92)
 $stageRoot = Join-Path $root '.tmp'
 if (-not $bundle.StartsWith($stageRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Stage must be under the single host root .tmp.' }
 if (-not (Test-Path -LiteralPath (Join-Path $root 'scripts\mobile-launcher.ps1') -PathType Leaf)) { throw 'Not the installed host root.' }
-$backup = Join-Path $bundle '.rollback'
-$receipt = Join-Path $backup 'receipt.json'
 
 function Assert-CodePath([string]$relative) {
-  if ($relative -notmatch '^(?:scripts/[A-Za-z0-9_.-]+\.(?:ps1|mjs|yml)|dist/(?:gateway|shared)/[A-Za-z0-9_./-]+\.(?:js|json|map)|node_modules/ws/[A-Za-z0-9_./-]+|(?:Start-CodexMobile|Stop-CodexMobile|Login-CodexMobile|Login-DshMobile)\.cmd|package\.json|HOST-README\.txt|\.env\.example)$' -or
+  if ($relative -notmatch '^(?:scripts/[A-Za-z0-9_.-]+\.(?:ps1|mjs|yml)|dist/(?:gateway|shared)/[A-Za-z0-9_./-]+\.(?:js|json|map)|node_modules/ws/[A-Za-z0-9_./-]+|(?:Start-CodexMobile|Stop-CodexMobile|Login-CodexMobile|Login-DshMobile)\.cmd|package\.json|HOST-README\.txt|HOST-REVISION\.txt|\.env\.example)$' -or
       $relative.Split('/') -contains '..' -or $relative.Split('/') -contains '.') { throw "Forbidden host bundle path: $relative" }
 }
 function Resolve-SafePath([string]$base,[string]$relative) {
@@ -46,35 +45,18 @@ function Get-Manifest {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) { throw "Manifest mismatch: $relative" }
     $entries[$relative]=$hash
   }
-  foreach ($required in @('dist/gateway/main.js','scripts/web-bridge.mjs','scripts/mobile-launcher.ps1','scripts/gateway-only.ps1','node_modules/ws/package.json')) {
+  foreach ($required in @('dist/gateway/main.js','scripts/web-bridge.mjs','scripts/mobile-launcher.ps1','scripts/gateway-only.ps1','node_modules/ws/package.json','HOST-REVISION.txt')) {
     if (-not $entries.ContainsKey($required)) { throw "Missing required file: $required" }
   }
+  $revision=(Get-Content -LiteralPath (Resolve-SafePath $bundle 'HOST-REVISION.txt') -Raw).Trim()
+  if ($revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid source Git revision.' }
   return $entries
 }
-function Restore-Code($changes) {
-  foreach ($entry in $changes) {
-    $relative=[string]$entry.path; $target=Resolve-SafePath $root $relative
-    if ($entry.existed) {
-      $source=Resolve-SafePath $backup $relative
-      if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.before) { throw "Rollback hash mismatch: $relative" }
-      New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-      Copy-Item -LiteralPath $source -Destination $target -Force
-    } elseif (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force }
-  }
-}
-if ($Action -eq 'Rollback') {
-  Assert-ServicesStopped
-  if (-not (Test-Path -LiteralPath $receipt -PathType Leaf)) { throw 'No rollback receipt.' }
-  Restore-Code (ConvertFrom-Json -InputObject (Get-Content -LiteralPath $receipt -Raw))
-  Write-Output 'Host code restored; private state unchanged.'
-  return
-}
 $entries=Get-Manifest
-Write-Output "Verified $($entries.Count) host code files."
+$revision=(Get-Content -LiteralPath (Resolve-SafePath $bundle 'HOST-REVISION.txt') -Raw).Trim()
+Write-Output "Verified $($entries.Count) host code files from Git $revision."
 if ($Action -eq 'Verify') { return }
 Assert-ServicesStopped
-if (Test-Path -LiteralPath $backup) { throw 'Existing rollback directory; use a fresh stage.' }
-New-Item -ItemType Directory -Path $backup | Out-Null
 $changes=@()
 # Retired compiled public transport is not part of the current production bundle.
 $retired=@('dist/gateway/http.js','dist/gateway/oauth.js') | Where-Object {-not $entries.ContainsKey($_)}
@@ -82,22 +64,22 @@ foreach ($relative in @($entries.Keys)+@($retired)) {
   $target=Resolve-SafePath $root $relative; $existed=Test-Path -LiteralPath $target -PathType Leaf
   $before=if($existed){(Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()}else{$null}
   if (($entries.ContainsKey($relative) -and $before -eq $entries[$relative]) -or (-not $entries.ContainsKey($relative) -and -not $existed)) { continue }
-  if ($existed) {
-    $save=Resolve-SafePath $backup $relative
-    New-Item -ItemType Directory -Path (Split-Path -Parent $save) -Force | Out-Null
-    Copy-Item -LiteralPath $target -Destination $save
-  }
-  $changes+=@{path=$relative;existed=$existed;before=$before}
+  if ((Test-Path -LiteralPath $target) -and -not $existed) { throw "Code target is not a file: $relative" }
+  $changes+=$relative
 }
-ConvertTo-Json -InputObject @($changes) -Depth 3 | Set-Content -LiteralPath $receipt -Encoding UTF8
+# Write the installed revision last, after every code file was verified.
+$ordered=@($changes | Where-Object {$_ -ne 'HOST-REVISION.txt'}) + @('HOST-REVISION.txt')
 try {
-  foreach ($entry in $changes) {
-    $target=Resolve-SafePath $root $entry.path
-    if (-not $entries.ContainsKey($entry.path)) { Remove-Item -LiteralPath $target -Force; continue }
-    $source=Resolve-SafePath $bundle $entry.path
+  # An interrupted install must not claim that the previous revision is live.
+  $installedRevision=Resolve-SafePath $root 'HOST-REVISION.txt'
+  if (Test-Path -LiteralPath $installedRevision -PathType Leaf) { Remove-Item -LiteralPath $installedRevision -Force }
+  foreach ($relative in $ordered) {
+    $target=Resolve-SafePath $root $relative
+    if (-not $entries.ContainsKey($relative)) { Remove-Item -LiteralPath $target -Force; continue }
+    $source=Resolve-SafePath $bundle $relative
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Copy-Item -LiteralPath $source -Destination $target -Force
-    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entries[$entry.path]) { throw 'Installed hash mismatch.' }
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entries[$relative]) { throw "Installed hash mismatch: $relative" }
   }
-} catch { Restore-Code $changes; throw }
-Write-Output "Applied $($changes.Count) changed code files in place; private state unchanged. Rollback receipt: $receipt"
+} catch { throw "Install incomplete. Keep services stopped; rerun Apply with this or a known-good Git-built bundle. $($_.Exception.Message)" }
+Write-Output "Installed Git $revision ($($changes.Count) changed code files); private state unchanged."

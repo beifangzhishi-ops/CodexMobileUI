@@ -1,12 +1,13 @@
-import { validHostId, type HostId } from './types.ts';
+import { validHostId, type AgentBackend, type HostId } from './types.ts';
 
 export type ContextKind = 'thread' | 'project' | 'message' | 'file' | 'image';
 export type ContextTarget = { kind: ContextKind; hostId: HostId; id: string;
+  backend?: AgentBackend;
   origin?: 'user' | 'assistant'; itemId?: string; linkIndex?: number };
 
 export function contextTargetFromAttributes(kind: string | null, host: string | null,
   id: string | null, origin?: string | null, itemId?: string | null,
-  linkIndex?: string | null): ContextTarget | null {
+  linkIndex?: string | null, backend?: string | null): ContextTarget | null {
   if (kind !== 'thread' && kind !== 'project' && kind !== 'message' &&
       kind !== 'file' && kind !== 'image') return null;
   if (!validHostId(host) || !id ||
@@ -14,6 +15,7 @@ export function contextTargetFromAttributes(kind: string | null, host: string | 
   const index = linkIndex === undefined || linkIndex === null || linkIndex === ''
     ? undefined : Number(linkIndex);
   return { kind, hostId: host as HostId, id,
+    ...(backend==='codex'||backend==='dsh'?{backend}:{}),
     ...(kind === 'file' && (origin === 'user' || origin === 'assistant') ? { origin } : {}),
     ...(kind === 'file' && origin === 'assistant' && itemId &&
       itemId.length <= 200 ? { itemId } : {}),

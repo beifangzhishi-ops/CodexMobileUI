@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useLiveCodex, type SendOptions } from './useLiveCodex';
 import { useDshAgent } from './useDshAgent';
-import { agentIdentity, sendBackend } from './agentIdentity';
-import type { AgentBackend, HostId } from './types';
+import { agentIdentity, nativeThreadState, sendBackend } from './agentIdentity';
+import type { AgentBackend, ConversationRef, HostId } from './types';
 import { obj } from './nativeProtocol';
 import type { Approval } from './approvalState';
 
@@ -43,24 +43,35 @@ export function useLiveAgents(){
       }
       return codex.request(host,method,params,timeout);
     },[native,codex.request,dsh.request,owner]);
-  const readImage=useCallback(async(...args:Parameters<typeof codex.readImage>)=>owner(args[0],args[1])==='dsh'?dsh.readImage(args[0],args[1],args[2]):codex.readImage(...args),[dsh.readImage,codex.readImage,owner]);
+  const requireThread=(ref:ConversationRef)=>{
+    if(!identity.current.hasConversation(ref))throw Error('AGENT_IDENTITY_UNKNOWN');
+    return ref;
+  };
+  const threadState=(ref:ConversationRef)=>{
+    const source=nativeThreadState({codex,dsh},ref),k=ref.hostId+':'+ref.id;
+    return {goal:source.goals[k],queue:source.queues[k]??[],contextUsage:source.contextUsages[k],
+      compaction:source.compactions[k],permission:source.threadPermissions[k]};
+  };
   const approvals=[...codex.approvals,...dsh.approvals];
   return {...codex,dsh,
     projects, conversations, sendSideChat: codex.send,
     approvals,
-    contextUsages:{...codex.contextUsages,...dsh.contextUsages},queues:{...codex.queues,...dsh.queues},goals:{...codex.goals,...dsh.goals},threadPermissions:{...codex.threadPermissions,...dsh.threadPermissions},compactions:{...codex.compactions,...dsh.compactions},
-    compactThread:async(host:HostId,id:string)=>owner(host,id)==='dsh'?dsh.compactThread(host,id):codex.compactThread(host,id),
-    recheckCompaction:async(host:HostId,id:string)=>{if(owner(host,id)==='dsh'){await dsh.select(host,id);return;}return codex.recheckCompaction(host,id);},
-    readImage,
-    setGoal:async(host:HostId,id:string,objective:string)=>{if(owner(host,id)==='codex')return codex.setGoal(host,id,objective);await native(host,'goal',id,{action:'set',objective});},
-    clearGoal:async(host:HostId,id:string)=>{if(owner(host,id)==='codex')return codex.clearGoal(host,id);await native(host,'goal',id,{action:'clear'});},
-    continueGoal:async(host:HostId,id:string)=>{if(owner(host,id)==='codex')return codex.continueGoal(host,id);await native(host,'goal',id,{action:'resume'});},
-    deleteQueued:async(host:HostId,id:string,itemId:string)=>{if(owner(host,id)==='codex')return codex.deleteQueued(host,id,itemId);await native(host,'queue',id,{action:'remove',itemId});},
-    select:async(host:HostId,id:string,hit?:Parameters<typeof codex.select>[2])=>{
-      const backend=hit?.hostId===host&&hit.id===id?hit.backend:owner(host,id);
-      return backend==='dsh'?dsh.select(host,id):codex.select(host,id,hit);
+    threadState,
+    archiveThread:async(ref:ConversationRef,archived:boolean)=>{const {hostId,id,backend}=requireThread(ref);return backend==='dsh'?native(hostId,'archive',id,{archived}):codex.request(hostId,archived?'thread/archive':'thread/unarchive',{threadId:id});},
+    deleteThread:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);if(backend!=='codex')throw Error('DSH_OPERATION_UNSUPPORTED');return codex.request(hostId,'thread/delete',{threadId:id});},
+    compactThread:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);return backend==='dsh'?dsh.compactThread(hostId,id):codex.compactThread(hostId,id);},
+    recheckCompaction:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='dsh'){await dsh.select(hostId,id);return;}return codex.recheckCompaction(hostId,id);},
+    readImage:codex.readImage,
+    setGoal:async(ref:ConversationRef,objective:string)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='codex')return codex.setGoal(hostId,id,objective);await native(hostId,'goal',id,{action:'set',objective});},
+    clearGoal:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='codex')return codex.clearGoal(hostId,id);await native(hostId,'goal',id,{action:'clear'});},
+    continueGoal:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='codex')return codex.continueGoal(hostId,id);await native(hostId,'goal',id,{action:'resume'});},
+    deleteQueued:async(ref:ConversationRef,itemId:string)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='codex')return codex.deleteQueued(hostId,id,itemId);await native(hostId,'queue',id,{action:'remove',itemId});},
+    select:async(ref:ConversationRef,hit?:Parameters<typeof codex.select>[2])=>{
+      const {hostId,id,backend}=ref;
+      if(!hit||hit.hostId!==hostId||hit.id!==id||hit.backend!==backend)requireThread(ref);
+      return backend==='dsh'?dsh.select(hostId,id):codex.select(hostId,id,hit);
     },
-    readThread:async(host:HostId,id:string)=>owner(host,id)==='dsh'?dsh.select(host,id):codex.readThread(host,id),
+    readThread:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);return backend==='dsh'?dsh.select(hostId,id):codex.readThread(hostId,id);},
     refresh:async(host:HostId,agent?:'codex'|'dsh')=>{
       if(agent==='codex')return codex.refresh(host);
       if(agent==='dsh')return dsh.refresh(host);
@@ -70,12 +81,13 @@ export function useLiveAgents(){
     request,
     send:async(host:HostId,id:string|null,project:string|null,value:string,options:SendOptions&{backend:AgentBackend}):ReturnType<typeof codex.send>=>
       sendBackend(identity.current,host,id,project,options.backend)==='dsh'?dsh.send(host,id,project,value,options):codex.send(host,id,project,value,options),
-    renameThread:async(host:HostId,id:string,title:string)=>{if(owner(host,id)==='codex')return codex.renameThread(host,id,title);await native(host,'rename',id,{title});await dsh.refresh(host);},
-    interrupt:async(host:HostId,id:string)=>{if(owner(host,id)==='codex')return codex.interrupt(host,id);await native(host,'cancel',id);},
-    setThreadModel:async(host:HostId,id:string,model:string,effort:string)=>owner(host,id)==='dsh'?dsh.setThreadModel(host,id,model,effort):codex.setThreadModel(host,id,model,effort),
-    setThreadPermission:async(host:HostId,id:string,mode:Parameters<typeof codex.setThreadPermission>[2])=>owner(host,id)==='dsh'?dsh.setThreadPermission(host,id,mode):codex.setThreadPermission(host,id,mode),
-    forkThread:async(host:HostId,id:string,turn:string)=>{
-      if(owner(host,id)==='codex')return codex.forkThread(host,id,turn);
+    renameThread:async(ref:ConversationRef,title:string)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='codex')return codex.renameThread(hostId,id,title);await native(hostId,'rename',id,{title});await dsh.refresh(hostId);},
+    interrupt:async(ref:ConversationRef)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='codex')return codex.interrupt(hostId,id);await native(hostId,'cancel',id);},
+    setThreadModel:async(ref:ConversationRef,model:string,effort:string)=>{const {hostId,id,backend}=requireThread(ref);return backend==='dsh'?dsh.setThreadModel(hostId,id,model,effort):codex.setThreadModel(hostId,id,model,effort);},
+    setThreadPermission:async(ref:ConversationRef,mode:Parameters<typeof codex.setThreadPermission>[2])=>{const {hostId,id,backend}=requireThread(ref);return backend==='dsh'?dsh.setThreadPermission(hostId,id,mode):codex.setThreadPermission(hostId,id,mode);},
+    forkThread:async(ref:ConversationRef,turn:string)=>{
+      const {hostId:host,id,backend}=requireThread(ref);
+      if(backend==='codex')return codex.forkThread(host,id,turn);
       const boundary=dsh.conversations.find(c=>c.hostId===host&&c.id===id)?.messages.find(m=>m.turnId===turn&&m.nativeEndSeq!==undefined)?.nativeEndSeq;
       if(boundary===undefined)throw Error('DSH_FORK_BOUNDARY_UNKNOWN');
       const result=obj(await native(host,'fork',id,{atSeq:boundary}));
