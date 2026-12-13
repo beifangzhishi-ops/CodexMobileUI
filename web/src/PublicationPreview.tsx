@@ -8,7 +8,7 @@ import {
   GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type RenderTask,
 } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { HostId } from './types';
+import type { AgentBackend, ConversationRef, HostId } from './types';
 import {
   downloadPublication, hasNativePublicationDownload, publicationUrl, publishAssistantFile,
   type HostRequest, type PublishedFile,
@@ -72,7 +72,7 @@ function TextPreview({ file, url }: { file: PublishedFile; url: string }) {
 }
 
 export type PublicationTarget = {
-  hostId: HostId;
+  hostId: HostId; backend:AgentBackend;
   threadId: string;
   itemId: string;
   linkIndex: number;
@@ -208,14 +208,15 @@ function PreviewContent({ file, hostId, onSaveImage, imageBusy, imageProgress }:
 }
 
 export function PublicationPreview({
-  target, request, onClose, onCopyLink, mobileViewer = false,
+  target, requestForTarget, onClose, onCopyLink, mobileViewer = false,
 }: {
   target: PublicationTarget;
   mobileViewer?: boolean;
-  request: HostRequest;
+  requestForTarget: (ref:ConversationRef,...args:Parameters<HostRequest>)=>Promise<unknown>;
   onClose: () => void;
   onCopyLink: (url: string) => Promise<void>;
 }) {
+  const request=useCallback<HostRequest>((...args)=>requestForTarget({hostId:target.hostId,backend:target.backend,id:target.threadId},...args),[requestForTarget,target.hostId,target.backend,target.threadId]);
   const [file, setFile] = useState<PublishedFile | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);

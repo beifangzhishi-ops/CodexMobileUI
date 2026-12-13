@@ -70,6 +70,7 @@ const threadKey = (hostId: HostId, id: string) => hostId + ':' + id;
 export function useLiveCodex() {
   const [hosts, setHosts] = useState<Host[]>([]);
   const [status, setStatus] = useState<Record<HostId, HostStatus>>({ '6v': 'connecting', noha: 'connecting' });
+  const [catalogReady,setCatalogReady]=useState<Record<HostId,boolean>>({});
   const [attachmentConnections, setAttachmentConnections] = useState<Partial<Record<HostId, number>>>({});
   const connectionSequence = useRef(0);
   const [errors, setErrors] = useState<Record<HostId, string | null>>({ '6v': null, noha: null });
@@ -189,10 +190,12 @@ export function useLiveCodex() {
   }, [request]);
 
   const refresh = useCallback(async (hostId: HostId) => {
+    const source=clients.current.get(hostId);
     const [p, activeThreads, archivedThreads] = await Promise.all([
       pageList(hostId, 'project/list'), pageList(hostId, 'thread/list'),
       pageList(hostId, 'thread/list', { archived: true }),
     ]);
+    if(!source?.ready||clients.current.get(hostId)!==source)throw Error('REQUEST_UNCONFIRMED');
     const parsed = [...parseThreads(activeThreads, hostId), ...parseThreads(archivedThreads, hostId, true)];
     const byId = new Map<string, Conversation>();
     for (const item of parsed) if (!byId.has(item.id)) byId.set(item.id, item);
@@ -217,6 +220,7 @@ export function useLiveCodex() {
         (item.attachedToThreadId || item.localCreated && (item.running || Date.now() - item.updatedAt < 10 * 60_000)));
       return [...all.filter((item) => item.hostId !== hostId), ...pending, ...next];
     });
+    setCatalogReady(all=>({...all,[hostId]:true}));
     setErrors((all) => ({ ...all, [hostId]: null }));
     try {
       const list = parseModels(await request(hostId, 'model/list', { limit: 100 }));
@@ -606,6 +610,7 @@ export function useLiveCodex() {
         for (const entry of client.pending.values()) { clearTimeout(entry.timer); entry.reject(Error('REQUEST_UNCONFIRMED')); }
         client.pending.clear();
         if (!alive.current) return;
+        setCatalogReady(all=>({...all,[hostId]:false}));
         setAttachmentConnections(all => ({ ...all, [hostId]: undefined }));
         setStatus((s) => ({ ...s, [hostId]: 'offline' }));
         for (const [key, job] of compactionJobs.current)
@@ -1046,7 +1051,7 @@ export function useLiveCodex() {
 
   return {
     prepareAttachments, attachmentConnections,
-    hosts, status, errors, rateQuota, refreshRateQuota, quotaGuard, refreshQuotaGuard, setQuotaGuardSettings,
+    hosts, status, catalogReady,errors, rateQuota, refreshRateQuota, quotaGuard, refreshQuotaGuard, setQuotaGuardSettings,
     projects, conversations, agentActivityRevision, reportAgentActivity, subscribeSubAgentNotices, models, permissions, threadPermissions, customPermissionChanged, approvals, goals, queues,
     contextUsages, clearContextUsage, compactions, compactThread, recheckCompaction,
     listSideChats, createSideChat, loadSideChat, readSubAgent, readSubAgentActivity,

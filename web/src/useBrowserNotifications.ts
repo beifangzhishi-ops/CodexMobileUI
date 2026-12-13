@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { validHostId, type HostId } from './types.ts';
+import { validHostId, type AgentBackend, type HostId } from './types.ts';
 
 const preference = 'codex-web-system-notifications';
 const cursorKey = preference + '-cursor';
 
-type Target = { hostId: HostId; threadId: string };
+type Target = { hostId: HostId; backend:AgentBackend; threadId: string };
 type FeedEvent = {
   hostId: HostId;
   seq: number;
   title: string;
   preview: string;
-} & ({ kind?: undefined; threadId: string; status: 'completed' | 'failed' | 'interrupted' }
+} & ({ kind?: undefined; threadId: string; backend?:AgentBackend; status: 'completed' | 'failed' | 'interrupted' }
   | { kind: 'reminder'; taskId: string; runId: string });
 
 function feedEvent(value: unknown): FeedEvent | null {
@@ -24,7 +24,7 @@ function feedEvent(value: unknown): FeedEvent | null {
     return typeof event.taskId === 'string' && id.test(event.taskId) &&
       typeof event.runId === 'string' && id.test(event.runId) ? event as FeedEvent : null;
   }
-  return typeof event.threadId === 'string' && /^[a-zA-Z0-9_-]{8,256}$/.test(event.threadId) &&
+  return (event.backend===undefined||event.backend==='codex'||event.backend==='dsh')&&typeof event.threadId === 'string' && /^[a-zA-Z0-9_-]{8,256}$/.test(event.threadId) &&
     (event.status === 'completed' || event.status === 'failed' || event.status === 'interrupted')
     ? event as FeedEvent : null;
 }
@@ -51,7 +51,7 @@ function show(event: FeedEvent) {
       }));
     } else {
       window.dispatchEvent(new CustomEvent('codexmobileui:open-thread', {
-        detail: { hostId: event.hostId, threadId: event.threadId },
+        detail: { hostId: event.hostId, threadId: event.threadId,backend:event.backend },
       }));
     }
     notice.close();
@@ -130,7 +130,7 @@ export function useBrowserNotifications(active: Target | null) {
               cursor = event.seq;
               const target = visibleTarget.current;
               if (event.kind === 'reminder' || document.visibilityState !== 'visible' || !document.hasFocus() ||
-                  target?.hostId !== event.hostId || target.threadId !== event.threadId) {
+                  target?.hostId !== event.hostId || target.backend!==event.backend || target.threadId !== event.threadId) {
                 pending.push(event);
               }
             }

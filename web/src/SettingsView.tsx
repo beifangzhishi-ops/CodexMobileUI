@@ -85,7 +85,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
   const [kind, setKind] = useState<Kind>(initialProjectId ? 'projectRules' : 'config');
   const dshNative=backend==='dsh'&&kind==='config';
   const pluginMode=kind==='plugins';
-  const dshRules=backend==='dsh'&&(kind==='globalRules'||kind==='profilePatch');
+  const dshRules=backend==='dsh'&&(kind==='globalRules'||kind==='profilePatch'||kind==='projectRules');
   const patchMode=backend==='dsh'&&kind==='profilePatch';
   const dshOnline=dshStatus[host]==='online';
   const [projectId, setProjectId] = useState(initialProjectId ?? '');
@@ -127,7 +127,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
     if (dirty && !discard && !askDiscard()) return;
     setLoading(true); setError('');
     try {
-      const value = snapshot(dshRules?await dshRequest(host,patchMode?'patchRead':'rulesRead'):await request(host, 'web/hostFile', {
+      const value = snapshot(dshRules?await dshRequest(host,kind==='projectRules'?'projectRulesRead':patchMode?'patchRead':'rulesRead',kind==='projectRules'?{projectId}:{}):await request(host, 'web/hostFile', {
         method: 'workspace/hostFileRead', params: selection,
       }));
       setSource(value); setDraft(value.text);
@@ -139,7 +139,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
     let active = true;
     if (!fileAllowed || pluginMode || dshNative || (dshRules&&!dshOnline)) {setLoading(false);return;}
     setLoading(true); setError('');
-    void (dshRules?dshRequest(host,patchMode?'patchRead':'rulesRead'):request(host, 'web/hostFile', {
+    void (dshRules?dshRequest(host,kind==='projectRules'?'projectRulesRead':patchMode?'patchRead':'rulesRead',kind==='projectRules'?{projectId}:{}):request(host, 'web/hostFile', {
       method: 'workspace/hostFileRead', params: selection,
     })).then((value) => {
       if (!active) return;
@@ -154,7 +154,7 @@ export function SettingsView({ hosts, initialHost, initialProjectId, projects, t
     setBusy(true); setError('');
     const text = draft;
     try {
-      const next = snapshot(dshRules?await dshRequest(host,patchMode?'patchWrite':'rulesWrite',{text,revision:source.revision}):await request(host, 'web/hostFile', {
+      const next = snapshot(dshRules?await dshRequest(host,kind==='projectRules'?'projectRulesWrite':patchMode?'patchWrite':'rulesWrite',{text,revision:source.revision,...(kind==='projectRules'?{projectId}:{})}):await request(host, 'web/hostFile', {
         method: 'workspace/hostFileWrite', params: {
           ...selection, text, revision: source.revision, filename: source.filename,
         },

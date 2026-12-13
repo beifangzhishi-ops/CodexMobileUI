@@ -50,7 +50,8 @@ test('new-chat pending messages and send navigation are scoped to each visit, no
   assert.match(webApp, /const submissionKey = activeId \? 'thread:' \+ activeId : 'new-chat:' \+ newChatId;/);
   assert.match(webApp, /function createNewChat\([\s\S]*?const id = localMessageId\(\);\s*navigationKey\.current = 'new-chat:' \+ id;\s*setNewChatId\(id\);/);
   assert.match(webApp, /visibleOptimisticSubmissions\(\s*optimisticSubmissions, submissionKey,/);
-  assert.match(webApp, /key: sendingSubmissionKey, text: value/);
+  assert.match(webApp, /submissionKey:sendingSubmissionKey,text:value/);
+  assert.match(read('web/src/useComposerDelivery.ts'), /addOptimisticSubmission\(old,\{id,hostId,key:submissionKey,text,submittedText:text/);
   assert.match(webApp, /navigationKey\.current === sendingSubmissionKey/);
   assert.doesNotMatch(webApp, /originKey|navigationKey\.current === sendingKey/);
 });
@@ -233,7 +234,7 @@ test('shared frontend keeps real status, events, permissions, models and image u
 test('sidebar completion checkbox stays leftmost without replacing pin actions', () => {
   assert.match(webApp, /className=\{'conversation-completion'/);
   assert.match(webApp, /role="checkbox" aria-checked=\{completed\}/);
-  assert.match(webApp, /changeThreadCompletion\(\{ hostId: item\.hostId, threadId: item\.id \}, !completed\)/);
+  assert.match(webApp, /changeThreadCompletion\(\{ hostId: item\.hostId, backend:item\.backend, threadId: item\.id \}, !completed\)/);
   assert.match(webApp, /className=\{'row-pin'/);
   assert.doesNotMatch(webApp, /\{pinned && <Pin size=\{12\} \/>\}/);
   assert.match(uiStyle, /\.conversation-completion\s*\{[^}]*position:\s*absolute[^}]*left:\s*0[^}]*width:\s*38px[^}]*height:\s*100%/s);

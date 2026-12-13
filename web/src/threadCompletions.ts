@@ -1,6 +1,6 @@
-import { validHostId, type HostId } from './types.ts';
+import { validHostId, type AgentBackend, type HostId } from './types.ts';
 
-export type CompletedThread = { hostId: HostId; threadId: string };
+export type CompletedThread = { hostId: HostId; backend: AgentBackend; threadId: string };
 export type ThreadCompletionsSnapshot = { revision: number; items: CompletedThread[] };
 
 export function parseThreadCompletions(value: unknown): ThreadCompletionsSnapshot {
@@ -14,14 +14,14 @@ export function parseThreadCompletions(value: unknown): ThreadCompletionsSnapsho
       !data.items.every((item: unknown) => {
         if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
         const thread = item as Record<string, unknown>;
-        return Object.keys(thread).length === 2 &&
+        return Object.keys(thread).length === 3 && (thread.backend==='codex'||thread.backend==='dsh') &&
           validHostId(thread.hostId) &&
           typeof thread.threadId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(thread.threadId);
       })) {
     throw Error('INVALID_THREAD_COMPLETIONS');
   }
   const items = data.items as CompletedThread[];
-  if (new Set(items.map((item) => item.hostId + ':' + item.threadId)).size !== items.length) {
+  if (new Set(items.map((item) => JSON.stringify([item.hostId,item.backend,item.threadId]))).size !== items.length) {
     throw Error('INVALID_THREAD_COMPLETIONS');
   }
   return data as ThreadCompletionsSnapshot;

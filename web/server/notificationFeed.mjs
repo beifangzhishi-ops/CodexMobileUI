@@ -11,7 +11,7 @@ const reminderText = (value, limit) => typeof value === 'string'
   ? [...value.slice(0, limit * 2)].slice(0, limit).join('') : '';
 const validReminder = (e) => validId(e.taskId) && validId(e.runId) &&
   typeof e.at === 'number' && Number.isFinite(e.at) && e.at > Date.now() - MAX_AGE;
-const notificationKey = (e) => e.hostId + ':' + (e.kind === 'reminder' ? 'reminder:' + e.runId : e.turnId);
+const notificationKey=e=>JSON.stringify(e.kind==='reminder'?[e.hostId,'reminder',e.runId]:[e.hostId,e.backend??null,e.threadId,e.turnId]);
 const validDsh = e => /^session-[0-9a-f-]{36}$/i.test(e?.threadId ?? '') &&
   typeof e.turnId==='string' && e.turnId.startsWith(e.threadId+'-end-') &&
   /^\d{1,16}$/.test(e.turnId.slice(e.threadId.length+5)) &&
@@ -126,6 +126,7 @@ export class NotificationFeed {
               title: reminderText(e.title, MAX_TITLE), preview: reminderText(e.preview, MAX_PREVIEW),
             } : ({
               seq: e.seq, hostId: e.hostId, threadId: e.threadId, turnId: e.turnId,
+              ...(e.backend==='dsh'||e.backend==='codex'?{backend:e.backend}:{}),
               status: statusOf(e), title: compact(e.title, MAX_TITLE) || '新对话',
               preview: compact(e.preview, MAX_PREVIEW), at: e.at,
             }));
@@ -163,7 +164,7 @@ export class NotificationFeed {
     let sequence=this.sequence;
     const seen=new Set(this.seen),added=[];
     for(const row of rows){
-      const event={hostId,threadId:row.threadId,turnId:row.turnId,status:row.status,
+      const event={hostId,backend:'dsh',threadId:row.threadId,turnId:row.turnId,status:row.status,
         title:compact(row.title,MAX_TITLE)||'DSH',preview:compact(row.preview,MAX_PREVIEW),at:row.at};
       const key=notificationKey(event);
       if(seen.has(key))continue;
@@ -213,7 +214,7 @@ export class NotificationFeed {
     const turn = plain(p.turn);
     const turnId = turn.id || p.turnId;
     if (!this.acceptsHost(hostId) || !validId(threadId) || !validId(turnId)) return;
-    const key = hostId + ':' + turnId;
+    const key=notificationKey({hostId,backend:'codex',threadId,turnId});
     if (this.seen.has(key) || this.pending.has(key)) return;
     this.pending.add(key);
     try {
@@ -223,7 +224,7 @@ export class NotificationFeed {
       if (this.seen.has(key)) return;
       if (isSubAgentThread(snapshot, threadId)) return;
       const { title, preview } = notificationContentFromRead(snapshot, turnId, turn);
-      const event = { seq: ++this.sequence, hostId, threadId, turnId,
+      const event = { seq: ++this.sequence, hostId, backend:'codex',threadId, turnId,
         status: statusOf(turn), title, preview, at: Date.now() };
       this.events.push(event);
       this.events = this.events.filter((e) => e.at > Date.now() - MAX_AGE).slice(-MAX_EVENTS);

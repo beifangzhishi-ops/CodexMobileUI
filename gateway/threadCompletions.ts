@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export type CompletedThread = { hostId: string; threadId: string };
+export type CompletedThread = { hostId: string; backend: 'codex'|'dsh'; threadId: string };
 export type ThreadCompletionsSnapshot = { revision: number; items: CompletedThread[] };
 
 const MAX_ITEMS = 2000;
@@ -11,13 +11,13 @@ const MAX_ITEMS = 2000;
 function validThread(value: unknown): value is CompletedThread {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const thread = value as Record<string, unknown>;
-  return Object.keys(thread).length === 2 &&
+  return Object.keys(thread).length === 3 && (thread.backend==='codex'||thread.backend==='dsh') &&
     typeof thread.hostId === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(thread.hostId) && !['all', 'constructor', 'prototype'].includes(thread.hostId) &&
     typeof thread.threadId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(thread.threadId);
 }
 
 function same(a: CompletedThread, b: CompletedThread): boolean {
-  return a.hostId === b.hostId && a.threadId === b.threadId;
+  return a.hostId === b.hostId && a.backend===b.backend && a.threadId === b.threadId;
 }
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -47,7 +47,7 @@ export class ThreadCompletionStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { revision: 0, items: [] };
       throw error;
     }
-    if (raw.length > 320_000) throw new Error('COMPLETIONS_STATE_INVALID');
+    if (raw.length > 400_000) throw new Error('COMPLETIONS_STATE_INVALID');
     let data: unknown;
     try {
       data = JSON.parse(raw);
@@ -65,7 +65,7 @@ export class ThreadCompletionStore {
       throw new Error('COMPLETIONS_STATE_INVALID');
     }
     const unique = new Set((record.items as CompletedThread[])
-      .map((item) => item.hostId + ':' + item.threadId));
+      .map((item) => JSON.stringify([item.hostId,item.backend,item.threadId])));
     if (unique.size !== record.items.length) throw new Error('COMPLETIONS_STATE_INVALID');
     return { revision: record.revision as number, items: record.items as CompletedThread[] };
   }

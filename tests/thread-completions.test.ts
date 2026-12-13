@@ -118,8 +118,8 @@ test('6v owns bounded revisioned thread completion state with atomic concurrent 
     const storeB = new ThreadCompletionStore(directory);
     await assert.rejects(storeA.list(), /COMPLETIONS_PRIMARY_UNAVAILABLE/);
     await writeFile(resolve(directory, 'sidebar-pins-primary'), '6v');
-    const first = { hostId: '6v' as const, threadId: 'thread-1' };
-    const second = { hostId: 'noha' as const, threadId: 'thread-2' };
+    const first = { hostId: '6v' as const, backend: 'codex', threadId: 'thread-1' };
+    const second = { hostId: 'noha' as const, backend: 'codex', threadId: 'thread-2' };
     await Promise.all([storeA.set(first, true), storeB.set(second, true)]);
     const initial = await storeA.list();
     assert.equal(initial.revision, 2);
@@ -127,6 +127,10 @@ test('6v owns bounded revisioned thread completion state with atomic concurrent 
     assert.equal((await storeB.set(first, true)).revision, 2);
     const cleared = await storeB.set(second, false);
     assert.deepEqual(cleared, { revision: 3, items: [first] });
+    const otherHarness={...first,backend:'dsh'};
+    assert.deepEqual((await storeB.set(otherHarness,true)).items,[first,otherHarness]);
+    assert.deepEqual((await storeA.set(first,false)).items,[otherHarness]);
+    await assert.rejects(storeA.set({...first,backend:undefined},true),/COMPLETIONS_INVALID_PARAMS/);
     await assert.rejects(storeA.set({ ...first, hostId: 'other' }, true), /COMPLETIONS_INVALID_PARAMS/);
     await assert.rejects(storeA.set(first, 'yes'), /COMPLETIONS_INVALID_PARAMS/);
   } finally {
@@ -318,7 +322,7 @@ test('real Coordinator bridge scopes completion state by host across restart', a
       {
         method: 'POST',
         origin,
-        body: JSON.stringify({ thread: { hostId, threadId: 'shared-thread' }, completed }),
+        body: JSON.stringify({ thread: { hostId, backend:'codex', threadId: 'shared-thread' }, completed }),
       },
     );
 
@@ -326,28 +330,28 @@ test('real Coordinator bridge scopes completion state by host across restart', a
     assert.equal(bothHosts.status, 200);
     assert.deepEqual(JSON.parse(bothHosts.body), {
       revision: 1,
-      items: [{ hostId: '6v', threadId: 'shared-thread' }],
+      items: [{ hostId: '6v', backend: 'codex', threadId: 'shared-thread' }],
     });
     const noha = await set('noha', true);
     assert.equal(noha.status, 200);
     assert.deepEqual(JSON.parse(noha.body), {
       revision: 2,
       items: [
-        { hostId: '6v', threadId: 'shared-thread' },
-        { hostId: 'noha', threadId: 'shared-thread' },
+        { hostId: '6v', backend: 'codex', threadId: 'shared-thread' },
+        { hostId: 'noha', backend: 'codex', threadId: 'shared-thread' },
       ],
     });
     const clearPrimary = await set('6v', false);
     assert.deepEqual(JSON.parse(clearPrimary.body), {
       revision: 3,
-      items: [{ hostId: 'noha', threadId: 'shared-thread' }],
+      items: [{ hostId: 'noha', backend: 'codex', threadId: 'shared-thread' }],
     });
     const clearNoha = await set('noha', false);
     assert.deepEqual(JSON.parse(clearNoha.body), { revision: 4, items: [] });
 
     const third = await set('test-peer', true);
     assert.equal(third.status, 200);
-    assert.deepEqual(JSON.parse(third.body).items, [{ hostId: 'test-peer', threadId: 'shared-thread' }]);
+    assert.deepEqual(JSON.parse(third.body).items, [{ hostId: 'test-peer', backend: 'codex', threadId: 'shared-thread' }]);
     assert.equal((await set('unregistered', true)).status, 400);
     assert.equal((await set('test-peer', false)).status, 200);
     const restored = await set('noha', true);
@@ -359,7 +363,7 @@ test('real Coordinator bridge scopes completion state by host across restart', a
     const beforeRestart = await request(started.port);
     assert.deepEqual(JSON.parse(beforeRestart.body), {
       revision: 7,
-      items: [{ hostId: 'noha', threadId: 'shared-thread' }],
+      items: [{ hostId: 'noha', backend: 'codex', threadId: 'shared-thread' }],
     });
 
     await stopCoordinator(coordinator);
@@ -370,7 +374,7 @@ test('real Coordinator bridge scopes completion state by host across restart', a
     assert.equal(afterRestart.status, 200);
     assert.deepEqual(JSON.parse(afterRestart.body), {
       revision: 7,
-      items: [{ hostId: 'noha', threadId: 'shared-thread' }],
+      items: [{ hostId: 'noha', backend: 'codex', threadId: 'shared-thread' }],
     });
   } finally {
     if (coordinator) await stopCoordinator(coordinator);

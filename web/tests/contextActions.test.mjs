@@ -18,13 +18,14 @@ test('scrolling cancels long press, micro movement does not', () => {
   assert.equal(gestureMoved(10, 20, 10, 34), true);
 });
 test('private conversation deep links round trip', () => {
-  const link = threadLink('http://100.76.74.124:4190/', '6v', 'thread-id');
-  assert.deepEqual(threadFromLink(link), { hostId: '6v', id: 'thread-id' });
-  assert.deepEqual(threadFromLink(threadLink('https://host/', 'third-pc', 'thread-id')), { hostId: 'third-pc', id: 'thread-id' });
+  const link = threadLink('http://100.76.74.124:4190/', {hostId:'6v',id:'thread-id',backend:'dsh'});
+  assert.deepEqual(threadFromLink(link), { hostId: '6v', id: 'thread-id',backend:'dsh' });
+  assert.deepEqual(threadFromLink(threadLink('https://host/', {hostId:'third-pc',id:'thread-id',backend:'codex'})), { hostId: 'third-pc', id: 'thread-id',backend:'codex' });
   assert.equal(threadFromLink('http://host/?host=all&thread=abc'), null);
 });
 test('unread client settings reject invalid records', () => {
-  assert.deepEqual(readUnreadThreads('{"6v:abc":true,"noha:xyz":false,"bad/host:x":true}'), { '6v:abc': true });
+  const k=JSON.stringify(['6v','codex','abc']);
+  assert.deepEqual(readUnreadThreads(JSON.stringify({[k]:true,'6v:abc':true})),{[k]:true});
   assert.deepEqual(readUnreadThreads('{malformed'), {});
 });
 

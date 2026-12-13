@@ -7,20 +7,19 @@ test('native catalog owns the backend even when an ID looks like another harness
   const identity=agentIdentity([{hostId:'6v',id,backend:'codex'},{hostId:'noha',id,backend:'dsh'}], [
     {hostId:'6v',id:'project-1',agent:'codex'}, {hostId:'6v',id:'project-2',agent:'dsh'},
   ]);
-  assert.equal(identity.conversation('6v',id),'codex');
-  assert.equal(identity.conversation('noha',id),'dsh');
+  assert.equal(identity.hasConversation({hostId:'6v',id,backend:'codex'}),true);
+  assert.equal(identity.hasConversation({hostId:'noha',id,backend:'dsh'}),true);
   assert.equal(sendBackend(identity,'6v',id,'project-1','codex'),'codex');
   assert.equal(sendBackend(identity,'6v',null,'project-2','dsh'),'dsh');
   assert.throws(()=>sendBackend(identity,'6v',id,null,'dsh'),/PROJECT_AGENT_MISMATCH/);
   assert.throws(()=>sendBackend(identity,'6v',null,'project-2','codex'),/PROJECT_AGENT_MISMATCH/);
-  assert.throws(()=>identity.conversation('6v','unknown'),/AGENT_IDENTITY_UNKNOWN/);
-  assert.throws(()=>identity.project('noha','project-1'),/AGENT_IDENTITY_UNKNOWN/);
+  assert.equal(identity.hasConversation({hostId:'6v',id:'unknown',backend:'codex'}),false);
+  assert.equal(identity.hasProject({hostId:'noha',id:'project-1',backend:'codex'}),false);
 });
 
 test('an ambiguous native identity is never guessed',()=>{
   const codex={hostId:'6v',id:'same',backend:'codex'},dsh={...codex,backend:'dsh'};
   const identity=agentIdentity([codex,dsh],[]);
-  assert.throws(()=>identity.conversation('6v','same'),/AGENT_IDENTITY_AMBIGUOUS/);
   assert.equal(sendBackend(identity,'6v','same',null,'codex'),'codex');
   assert.equal(sendBackend(identity,'6v','same',null,'dsh'),'dsh');
   assert.notEqual(conversationIdentityKey(codex),conversationIdentityKey(dsh));

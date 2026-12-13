@@ -29,6 +29,7 @@ export function useDshAgent(hosts: Host[]) {
   const controls = useRef(new Map<string,{values:Record<string,unknown>; seqs:Map<string,number>}>());
   const [projections,setProjections] = useState<Record<string,Record<string,unknown>>>({});
   const [status,setStatus] = useState<Record<HostId,Status>>({});
+  const [catalogReady,setCatalogReady]=useState<Record<HostId,boolean>>({});
   const [projects,setProjects] = useState<NativeProject[]>([]);
   const [conversations,setConversations] = useState<Conversation[]>([]);
   const [models,setModels] = useState<Record<HostId,NativeModel[]>>({});
@@ -68,7 +69,10 @@ export function useDshAgent(hosts: Host[]) {
     return history.messages;
   },[]);
   const refresh = useCallback(async(host:HostId)=>{
+    const source=peers.current.get(host);
     const raw=await request(host,'list');
+    if(!source?.ready||peers.current.get(host)!==source)throw Error('DSH_CONNECTION_LOST');
+    if(!Array.isArray(obj(obj(raw).sessions).items)||!Array.isArray(obj(obj(raw).workspaces).items))throw Error('DSH_CATALOG_INVALID');
     const next=dshConversations(raw,host);
     setProjects(all=>[...all.filter(p=>p.hostId!==host),...dshProjects(raw,host)]);
     setConversations(all=>[...all.filter(c=>c.hostId!==host),...next.map(c=>{
@@ -77,6 +81,7 @@ export function useDshAgent(hosts: Host[]) {
       const canonical=latest?{...c,...dshProjectionModel(latest),title:typeof latest.title==='string'?latest.title:c.title}:c;
       return prev?{...canonical,messages:prev.messages,activeTurnId:prev.activeTurnId,runningSinceMs:prev.runningSinceMs,syncPending:prev.syncPending,historyHasMore:prev.historyHasMore}:canonical;
     })]);
+    setCatalogReady(all=>({...all,[host]:true}));
   },[request]);
   const select = useCallback((host:HostId,id:string)=>{
     const peer=peers.current.get(host);
@@ -222,6 +227,7 @@ export function useDshAgent(hosts: Host[]) {
         const timer=refreshTimers.get(host);if(timer!==undefined)clearTimeout(timer);refreshTimers.delete(host);
         if(disposed)return;
         setConversations(all=>all.map(c=>c.hostId===host?{...c,syncPending:true}:c));
+        setCatalogReady(all=>({...all,[host]:false}));
         setStatus(s=>({...s,[host]:'offline'}));
         setApprovals(all=>all.filter(a=>a.hostId!==host));
         setQuestions(q=>Object.fromEntries(Object.entries(q).filter(([,v])=>v.hostId!==host)));
@@ -296,7 +302,7 @@ export function useDshAgent(hosts: Host[]) {
   const queues=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshQueue(v)]));
   const goals=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshGoal(v)]));
   const threadPermissions=Object.fromEntries(Object.entries(projections).map(([k,v])=>{const value=obj(v.permissions).currentValue;const mode:PermissionMode=value==='workspace-write'?'default':value==='read-only'?'read-only':value==='danger-full-access'?'full-access':'custom';return [k,mode];}));
-  return {status,projects,conversations,models,permissions,approvals,refresh,select,loadOlder,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,setFollowVisibility,
+  return {status,catalogReady,projects,conversations,models,permissions,approvals,refresh,select,loadOlder,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,setFollowVisibility,
     answerQuestion:async(host:HostId,eventId:string,answers:unknown[])=>{await request(host,'questionAnswer',{eventId,answers});setQuestions(q=>{const next={...q};delete next[key(host,eventId)];return next;});},
     replyApproval: async (approval: DshApproval, result: Record<string,unknown>) => {
       const { hostId, id } = approval;

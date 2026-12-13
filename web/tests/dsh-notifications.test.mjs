@@ -37,6 +37,7 @@ test('native DSH notification feed persists and deduplicates remote cursor witho
    restored.observeDshBatch('noha',[{...event,hostId:'noha',seq:2}]);
    assert.equal(restored.events.length,2);
    assert.equal(restored.events[1].preview,'First response');
+   assert.equal(restored.events[1].backend,'dsh');
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 test('monitor scans real journal pages, persists cursor only after publication and resumes without replay',async()=>{

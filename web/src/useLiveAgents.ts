@@ -13,36 +13,35 @@ export function useLiveAgents(){
   const conversations=useMemo(()=>[...codex.conversations,...dsh.conversations],[codex.conversations,dsh.conversations]);
   const identity=useRef(agentIdentity([],[]));
   identity.current=useMemo(()=>agentIdentity(conversations,projects),[conversations,projects]);
-  const owner=useCallback((host:HostId,id:string)=>identity.current.conversation(host,id),[]);
   const native=useCallback((host:HostId,method:string,id:string,extra:Record<string,unknown>={})=>dsh.request(host,method,{sessionId:id,...extra}),[dsh.request]);
-  const request=useCallback(async(host:HostId,method:string,params:Record<string,unknown>={},timeout?:number)=>{
-      if(method==='web/projectDirectories' && params.agent==='dsh'){
-        const {agent,...directory}=params;return dsh.request(host,'projectDirectories',directory,timeout);
-      }
-      if(method==='web/projectCreate' && params.agent==='dsh'){
-        const {agent,idempotencyKey,...project}=params;return dsh.request(host,'projectCreate',project,timeout);
-      }
-      if(typeof params.projectId==='string' && ['project/update','project/delete'].includes(method) && identity.current.project(host,params.projectId)==='dsh'){
-        if(method==='project/update')return dsh.request(host,'projectRename',params,timeout);
-        if(method==='project/delete')return dsh.request(host,'projectDelete',params,timeout);
-      }
-      if(method==='web/hostFile' && typeof obj(params.params).projectId==='string' && identity.current.project(host,String(obj(params.params).projectId))==='dsh'){
-        const p=obj(params.params);
-        if(params.method==='workspace/hostFileRead')return dsh.request(host,'projectRulesRead',{projectId:p.projectId},timeout);
-        if(params.method==='workspace/hostFileWrite')return dsh.request(host,'projectRulesWrite',{projectId:p.projectId,text:p.text,revision:p.revision},timeout);
-      }
-      if(method==='web/projectDirectories' && params.agent==='codex'){
-        const {agent,...directory}=params;return codex.request(host,method,directory,timeout);
-      }
-      if(method==='web/publication'&&params.method==='workspace/publication/publish'){
-        const p=obj(params.params);if(typeof p.threadId==='string'&&owner(host,p.threadId)==='dsh')return native(host,'publication',p.threadId,{itemId:p.itemId,linkIndex:p.linkIndex});
-      }
-      if(typeof params.threadId==='string'&&owner(host,params.threadId)==='dsh'){
-        if(method==='thread/archive'||method==='thread/unarchive')return native(host,'archive',params.threadId,{archived:method==='thread/archive'});
-        return Promise.reject(Error('DSH_OPERATION_UNSUPPORTED'));
-      }
-      return codex.request(host,method,params,timeout);
-    },[native,codex.request,dsh.request,owner]);
+  // Raw native RPC belongs to its explicit adapter. It never determines an
+  // Agent from the spelling of a thread or project ID.
+  const projectDirectoryRequest=useCallback(async(host:HostId,method:string,params:Record<string,unknown>={})=>{
+    const {agent,...rest}=params;
+    if(agent!=='codex'&&agent!=='dsh')throw Error('PROJECT_AGENT_REQUIRED');
+    if(method==='web/projectDirectories')return agent==='dsh'?dsh.request(host,'projectDirectories',rest):codex.request(host,method,rest);
+    if(method==='web/projectCreate'){
+      if(agent==='codex')return codex.request(host,method,params);
+      const {idempotencyKey,...project}=rest;
+      return dsh.request(host,'projectCreate',project);
+    }
+    throw Error('PROJECT_OPERATION_UNSUPPORTED');
+  },[codex.request,dsh.request]);
+  const projectMutation=useCallback(async(ref:ConversationRef,operation:'rename'|'delete',name?:string)=>{
+    if(!identity.current.hasProject(ref))throw Error('AGENT_IDENTITY_UNKNOWN');
+    const params={projectId:ref.id,...(operation==='rename'?{name}:{})};
+    return ref.backend==='dsh'?dsh.request(ref.hostId,operation==='rename'?'projectRename':'projectDelete',params):
+      codex.request(ref.hostId,operation==='rename'?'project/update':'project/delete',params);
+  },[codex.request,dsh.request]);
+  const publicationRequest=useCallback(async(ref:ConversationRef,host:HostId,method:string,params:Record<string,unknown>={},timeout?:number)=>{
+    if(host!==ref.hostId||method!=='web/publication')throw Error('PUBLICATION_TARGET_INVALID');
+    if(params.method==='workspace/publication/publish'){
+      const p=obj(params.params);
+      if(p.threadId!==ref.id||!identity.current.hasConversation(ref))throw Error('PUBLICATION_TARGET_INVALID');
+      if(ref.backend==='dsh')return native(host,'publication',ref.id,{itemId:p.itemId,linkIndex:p.linkIndex});
+    }
+    return codex.request(host,method,params,timeout);
+  },[codex.request,native]);
   const requireThread=(ref:ConversationRef)=>{
     if(!identity.current.hasConversation(ref))throw Error('AGENT_IDENTITY_UNKNOWN');
     return ref;
@@ -78,7 +77,7 @@ export function useLiveAgents(){
       const results=await Promise.allSettled([codex.refresh(host),...(dsh.status[host]==='online'?[dsh.refresh(host)]:[])]);
       if(results.every(r=>r.status==='rejected'))throw (results[0] as PromiseRejectedResult).reason;
     },
-    request,
+    request:codex.request,projectDirectoryRequest,projectMutation,publicationRequest,
     send:async(host:HostId,id:string|null,project:string|null,value:string,options:SendOptions&{backend:AgentBackend}):ReturnType<typeof codex.send>=>
       sendBackend(identity.current,host,id,project,options.backend)==='dsh'?dsh.send(host,id,project,value,options):codex.send(host,id,project,value,options),
     renameThread:async(ref:ConversationRef,title:string)=>{const {hostId,id,backend}=requireThread(ref);if(backend==='codex')return codex.renameThread(hostId,id,title);await native(hostId,'rename',id,{title});await dsh.refresh(hostId);},
