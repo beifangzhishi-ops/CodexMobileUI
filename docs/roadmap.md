@@ -12,6 +12,7 @@ Android source version is 0.2.5 (versionCode 32). Keep `app.json`, root `package
 
 ## Current acceptance backlog
 
+- Cross-tab control-connection multiplexing is intentionally out of scope (see `docs/architecture.md`, Connection ownership). Keep per-page control connections and on-demand history follows; revisit only with measured evidence of a bottleneck.
 - [ ] On both hosts, exercise real Codex/DSH approvals, questions, cancellation, disconnect recovery and native turn completion.
 - [ ] Verify native project selection, identity, creation, moves and rule editing, including same-named projects and offline hosts.
 - [ ] Verify Windows cold start, owned service lifecycle and private network reconnection on both hosts.
