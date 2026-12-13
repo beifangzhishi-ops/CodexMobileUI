@@ -1,4 +1,4 @@
-# CodexMobileUI
+# CodexMobileUI (CMUI)
 
 An unofficial self-hosted Android and browser client for Codex App Server and DeepSeek Harness (DSH) on Windows hosts.
 
