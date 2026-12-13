@@ -68,6 +68,14 @@ export function dshSnapshot(value: unknown): DshJournal {
     hasMore:v.hasMore===true, projections:obj(obj(v.projections).values),
     attempt:str(a.attemptId)?{id:str(a.attemptId),turn:n(a.turn)??0,step:n(a.step)??0,revision:n(obj(v.assistantStream).revision)??0,nextIndex:n(a.nextIndex)??0,chunks:array(a.stream)}:null };
 }
+/** Merge a strictly older native page into the latest journal, retaining live deltas. */
+export function prependDshPage(journal:DshJournal,older:DshJournal):DshJournal {
+  const before=n(journal.records[0]?.seq);
+  if(before===undefined||!journal.hasMore)throw Error('DSH_HISTORY_CURSOR');
+  const records=older.records.filter(e=>Number(e.seq)<before);
+  if(!records.length||records.some((e,i)=>i>0&&Number(e.seq)<=Number(records[i-1].seq)))throw Error('DSH_HISTORY_CURSOR');
+  return {...journal,records:[...records,...journal.records],hasMore:older.hasMore};
+}
 export function dshFrame(journal: DshJournal, value: unknown): DshJournal {
   const v=obj(value);
   if(v.type==='event'){
@@ -121,7 +129,10 @@ function projectRecords(records: DshJournal['records']): CanonicalHistory {
   const cached=canonicalHistory.get(records);
   if(cached)return cached;
   const parent=recordParents.get(records), previous=parent&&canonicalHistory.get(parent);
-  let turn=previous?.turn??0, activeTurnId=previous?.activeTurnId??null, runningSinceMs=previous?.runningSinceMs??null;
+  // A page may start within a turn, before the first explicit turn/start.
+  let firstTurn=0;
+  if(!previous)for(const e of records){if(e.type==='turn/start')break;const t=n(obj(e.data).turn);if(t!==undefined){firstTurn=t;break;}}
+  let turn=previous?.turn??firstTurn, activeTurnId=previous?.activeTurnId??null, runningSinceMs=previous?.runningSinceMs??null;
   const messages:Message[]=previous?[...previous.messages]:[];
   let tools=previous?.tools??new Map<string,number>();
   for(let offset=previous?parent!.length:0;offset<records.length;offset++){
@@ -174,7 +185,8 @@ export function dshHistory(journal: DshJournal): { messages:Message[]; running:b
   const {messages,activeTurnId,runningSinceMs}=projectRecords(journal.records);
   const a=journal.attempt;
   const live=a?renderBlocks(liveBlocks(a.chunks),'dsh-live-'+a.id,'dsh-turn-'+a.turn,undefined,false):[];
-  return {messages:live.length?[...messages,...live]:messages,running:activeTurnId!==null,activeTurnId,runningSinceMs};
+  const active=activeTurnId??(a?'dsh-turn-'+a.turn:null);
+  return {messages:live.length?[...messages,...live]:messages,running:active!==null,activeTurnId:active,runningSinceMs};
 }
 export function dshContext(values:Record<string,unknown>):ContextWindowUsage|null{
   const p=obj(values.contextPressure),used=n(p.pressureTokens)??n(p.projectedTokens),capacity=n(p.contextWindow);

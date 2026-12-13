@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dshSnapshot, dshFrame, dshHistory, dshConversations, dshProjects } from '../src/dshProtocol.ts';
+import { dshSnapshot, dshFrame, dshHistory, dshConversations, dshProjects, prependDshPage } from '../src/dshProtocol.ts';
 
 const user=(seq,kind,text,parts)=>({type:'user/message',seq,time:1000+seq,data:{
   id:'input-'+seq,role:'user',source:{kind,...(kind==='user'?{rpcId:'request-'+seq}:{})},
@@ -11,6 +11,17 @@ const assistant={type:'assistant/message',seq:5,time:1005,data:{turn:1,step:1,me
 const end={type:'turn/end',seq:6,time:1006,data:{turn:1,reason:{kind:'completed'}}};
 const record=event=>({type:'event',event});
 const snapshot=events=>dshSnapshot({records:events.map(record),cursor:events.at(-1).seq,hasMore:false});
+
+test('older history loads on demand without discarding live events or changing the cursor',()=>{
+  const recent={...snapshot([assistant]),hasMore:true};
+  const live=dshFrame(recent,record(end));
+  const older=snapshot([start,user(1,'user','question')]);
+  assert.equal(dshHistory(live).messages.length,1);
+  const full=prependDshPage(live,older);
+  assert.equal(full.cursor,end.seq);assert.equal(full.hasMore,false);
+  assert.deepEqual(dshHistory(full),dshHistory(snapshot([start,user(1,'user','question'),assistant,end])));
+  assert.throws(()=>prependDshPage(recent,snapshot([assistant])),/DSH_HISTORY_CURSOR/);
+});
 
 test('DSH history hides native runtime, skill and time context while retaining real user and assistant messages',()=>{
   const events=[start,user(1,'user','Reply received'),user(2,'runtime-context','runtime'),

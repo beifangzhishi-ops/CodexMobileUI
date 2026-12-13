@@ -56,7 +56,7 @@ type Props = {
   request: (host: HostId, method: string, params: Record<string, unknown>) => Promise<unknown>;
   refresh: (host: HostId, agent?: ProjectAgent) => Promise<void>;
   onClose: () => void;
-  onCreated?: (host:HostId,projectId:string,agent:ProjectAgent) => void;
+  onCreated?: (host:HostId,projectId:string,agent:ProjectAgent,notice?:string) => void;
 };
 
 /** Same host-owned directory selector for browser, Android and desktop. */
@@ -120,7 +120,11 @@ export function ProjectCreateDialog({ hosts, initialHost, initialAgent, request,
       }));
       const projectId = obj(result.project).id;
       if (typeof projectId !== 'string' || !projectId) throw Error('PROJECT_CREATE_UNCONFIRMED');
-      onCreated?.(host,projectId,agent);
+      const confirmedName=obj(result.project).name;
+      const notice=result.nameUnconfirmed===true
+        ? '项目已确认存在，但请求的名称未获确认；当前返回名称：'+String(confirmedName??'')+'。请从项目菜单单独重命名。'
+        : result.existing===true?'已打开原生已有项目。':undefined;
+      onCreated?.(host,projectId,agent,notice);
       onClose();
       // The native project mutation was acknowledged; a subsequent list read
       // failure must not turn this into a second create attempt.

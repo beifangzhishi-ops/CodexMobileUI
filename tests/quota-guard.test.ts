@@ -611,8 +611,7 @@ test('private Gateway blocks a new native turn before forwarding it while low', 
   })));
   store.writeRuntimeSync(runtimeFor('6v', { triggers }));
   const gateway = createGateway({
-    publicOrigin: 'https://unused.invalid', secret: 'test-secret',
-    redirectUri: 'codexmobileui://oauth', listenPort: 0, privatePort: 0,
+    privatePort: 0,
     privateManifestFile: manifest, stateFile: join(directory, 'oauth.json'),
     upstream: 'ws://127.0.0.1:' + address.port,
   });

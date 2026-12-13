@@ -21,3 +21,9 @@ jobs:
         run: npm run check
       - name: Compile gateway
         run: npm run build:gateway
+      - name: Install web dependencies
+        run: npm ci --prefix web --ignore-scripts --no-fund
+      - name: Web type check and integration tests
+        run: npm --prefix web run check && npm --prefix web run test
+      - name: Compile web
+        run: npm --prefix web run build

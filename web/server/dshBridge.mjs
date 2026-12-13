@@ -253,12 +253,14 @@ export class DshAgentConnection {
         const result = await peer.call('workspace/create', request({path}));
         let workspace = result?.workspace;
         if (!workspace || !validDshProjectId(dshProjectId(workspace.workspaceId))) throw Error('DSH_WORKSPACE_UNCONFIRMED');
-        if (result.created && workspace.title !== p.name.trim()) {
-          const renamed = await peer.call('workspace/rename', request({workspaceId:workspace.workspaceId,title:p.name.trim()}));
-          if (renamed?.workspace?.workspaceId !== workspace.workspaceId) throw Error('DSH_WORKSPACE_UNCONFIRMED');
-          workspace = renamed.workspace;
+        if (result.created && workspace.title !== title) {
+          try {
+            const renamed = await peer.call('workspace/rename', request({workspaceId:workspace.workspaceId,title}));
+            if (renamed?.workspace?.workspaceId === workspace.workspaceId && renamed.workspace.title === title) workspace = renamed.workspace;
+          } catch { /* Creation is already confirmed; never represent it as a failed create. */ }
         }
-        return {project:{id:dshProjectId(workspace.workspaceId),name:workspace.title}};
+        return {project:{id:dshProjectId(workspace.workspaceId),name:workspace.title},
+          ...(workspace.title!==title?{nameUnconfirmed:true}:{}), ...(result.created?{}:{existing:true})};
       }
       case 'projectRename':
         return peer.call('workspace/rename',request({workspaceId:nativeWorkspaceId(p.projectId),title:p.name.trim()}));

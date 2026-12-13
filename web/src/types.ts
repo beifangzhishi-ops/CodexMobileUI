@@ -59,6 +59,8 @@ export type Conversation = ConversationRef & {
   activeTurnId?: string | null;
   runningSinceMs?: number | null;
   syncPending?: boolean;
+  /** Older native journal events are available on demand. */
+  historyHasMore?: boolean;
   localCreated?: boolean;
   /** A durable Side Chat, excluded from the ordinary navigation list. */
   attachedToThreadId?: string;

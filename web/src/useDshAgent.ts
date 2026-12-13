@@ -3,7 +3,7 @@ import type { Host, HostId, Conversation, ConversationRef } from './types';
 import type { NativeProject, NativeModel, NativePermission } from './nativeProtocol';
 import { obj } from './nativeProtocol';
 import { hasAbsolutePaths } from './pathHosts';
-import { dshConversations, dshProjects, dshModels, dshSnapshot, dshFrame, dshHistory, dshProjectionModel, dshModelSelection, dshContext, dshQueue, dshGoal, type DshJournal } from './dshProtocol';
+import { dshConversations, dshProjects, dshModels, dshSnapshot, dshFrame, dshHistory, prependDshPage, dshProjectionModel, dshModelSelection, dshContext, dshQueue, dshGoal, type DshJournal } from './dshProtocol';
 import type { PermissionMode, SendOptions } from './useLiveCodex';
 import { approvalKey, type DshApproval } from './approvalState';
 import { DshFollow } from './dshFollow';
@@ -64,7 +64,7 @@ export function useDshAgent(hosts: Host[]) {
   const apply = useCallback((host:HostId,id:string,journal:DshJournal)=>{
     journals.current.set(key(host,id),journal);
     const history=dshHistory(journal);
-    setConversations(all=>all.map(c=>c.hostId===host&&c.id===id?{...c,...history,syncPending:false,
+    setConversations(all=>all.map(c=>c.hostId===host&&c.id===id?{...c,...history,syncPending:false,historyHasMore:journal.hasMore,
       status:history.running?'running':'idle'}:c));
     return history.messages;
   },[]);
@@ -76,7 +76,7 @@ export function useDshAgent(hosts: Host[]) {
       const prev=all.find(x=>x.hostId===host&&x.id===c.id);
       const latest=controls.current.get(key(host,c.id))?.values;
       const canonical=latest?{...c,...dshProjectionModel(latest),title:typeof latest.title==='string'?latest.title:c.title}:c;
-      return prev?{...canonical,messages:prev.messages,activeTurnId:prev.activeTurnId,runningSinceMs:prev.runningSinceMs,syncPending:prev.syncPending}:canonical;
+      return prev?{...canonical,messages:prev.messages,activeTurnId:prev.activeTurnId,runningSinceMs:prev.runningSinceMs,syncPending:prev.syncPending,historyHasMore:prev.historyHasMore}:canonical;
     })]);
   },[request]);
   const select = useCallback((host:HostId,id:string)=>{
@@ -92,20 +92,31 @@ export function useDshAgent(hosts: Host[]) {
       check();
       let journal=dshSnapshot(snap);
       control(host,id,journal.projections,Number(obj(snap.projections).asOfSeq??journal.cursor));
-      const throughSeq=journal.cursor;
-      for(let page=0;journal.hasMore&&page<100;page++){
+      // Only fetch additional pages eagerly when the latest page contains no
+      // turn boundary at all, so a long currently active turn remains correct.
+      for(let page=0;journal.hasMore&&!journal.records.some(e=>e.type==='turn/start'||e.type==='turn/end')&&page<100;page++){
         const beforeSeq=Number(journal.records[0]?.seq);
         if(!Number.isSafeInteger(beforeSeq)||beforeSeq<0)throw Error('DSH_HISTORY_CURSOR');
-        const older=dshSnapshot(await request(host,'page',{sessionId:id,beforeSeq,throughSeq}));
+        const older=dshSnapshot(await request(host,'page',{sessionId:id,beforeSeq,throughSeq:journal.cursor}));
         check();
-        if(!older.records.length||Number(older.records[0].seq)>=beforeSeq)throw Error('DSH_HISTORY_CURSOR');
-        journal={...journal,records:[...older.records.filter(e=>Number(e.seq)<beforeSeq),...journal.records],hasMore:older.hasMore};
+        journal=prependDshPage(journal,older);
       }
-      if(journal.hasMore)throw Error('DSH_HISTORY_LIMIT');
+      if(journal.hasMore&&!journal.records.some(e=>e.type==='turn/start'||e.type==='turn/end'))throw Error('DSH_HISTORY_LIMIT');
       for(const f of frames)journal=dshFrame(journal,f);
       return apply(host,id,journal);
     });
   },[request,apply,control]);
+  const loadOlder=useCallback(async(host:HostId,id:string)=>{
+    const k=key(host,id),base=journals.current.get(k),peer=peers.current.get(host);
+    if(!base?.hasMore||!peer?.ready||followed.current.target(host)!==id)return;
+    const first=base.records[0];
+    const older=dshSnapshot(await request(host,'page',{sessionId:id,beforeSeq:first.seq,throughSeq:base.cursor}));
+    const current=journals.current.get(k);
+    // Appended live records keep the same first event; a reselect, another
+    // page or a replaced connection does not. Never overwrite new deltas.
+    if(!current||current.records[0]!==first||peers.current.get(host)!==peer||followed.current.target(host)!==id)return;
+    apply(host,id,prependDshPage(current,older));
+  },[request,apply]);
   const hostIds=hosts.map(h=>h.id).sort().join(',');
   useEffect(()=>{
     const timer=window.setInterval(()=>{
@@ -273,7 +284,7 @@ export function useDshAgent(hosts: Host[]) {
   const queues=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshQueue(v)]));
   const goals=Object.fromEntries(Object.entries(projections).map(([k,v])=>[k,dshGoal(v)]));
   const threadPermissions=Object.fromEntries(Object.entries(projections).map(([k,v])=>{const value=obj(v.permissions).currentValue;const mode:PermissionMode=value==='workspace-write'?'default':value==='read-only'?'read-only':value==='danger-full-access'?'full-access':'custom';return [k,mode];}));
-  return {status,projects,conversations,models,permissions,approvals,refresh,select,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,setFollowVisibility,
+  return {status,projects,conversations,models,permissions,approvals,refresh,select,loadOlder,request,send,setThreadModel,setThreadPermission,contextUsages,queues,goals,threadPermissions,projections,compactThread,compactions,readImage,questions,subscribeChild,setFollowVisibility,
     answerQuestion:async(host:HostId,eventId:string,answers:unknown[])=>{await request(host,'questionAnswer',{eventId,answers});setQuestions(q=>{const next={...q};delete next[key(host,eventId)];return next;});},
     replyApproval: async (approval: DshApproval, result: Record<string,unknown>) => {
       const { hostId, id } = approval;

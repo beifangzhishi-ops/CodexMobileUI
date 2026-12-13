@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { AuthorizationError, OAuthStore, PUBLIC_CLIENT_ID } from '../gateway/oauth';
+import { AuthorizationError, OAuthStore, PUBLIC_CLIENT_ID } from './fixtures/legacyOAuth';
 
 const REDIRECT = 'codexmobileui://oauth';
 const SECRET = 'this-is-a-long-enough-private-approval-secret';

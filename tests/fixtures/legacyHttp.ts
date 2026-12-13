@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { AuthorizationError, OAuthStore, PUBLIC_CLIENT_ID, type AuthorizationRequest } from './oauth.js';
-import { classifyGatewayClient, classifyGatewayRoute, type GatewayTrace } from './diagnostics.js';
+import { AuthorizationError, OAuthStore, PUBLIC_CLIENT_ID, type AuthorizationRequest } from './legacyOAuth.js';
+import { classifyGatewayClient, classifyGatewayRoute, type GatewayTrace } from '../../gateway/diagnostics.js';
 
 const htmlHeader = {
   'Content-Type': 'text/html; charset=utf-8',

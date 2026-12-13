@@ -52,12 +52,11 @@ For day-to-day operation, use **`Start-CodexMobile.cmd`**, **`Stop-CodexMobile.c
 
 6v owns all source edits and Android builds. `main` is pushed to the private repository `beifangzhishi-ops/CodexMobileUI`. Only when the entire source checkout is clean and its Gateway typecheck/build pass, run `scripts/release-mobile-host.ps1 -Publish` to push an immutable `host-v<version>-<sha>` tag. GitHub Actions builds a Windows Host-only ZIP and SHA256 sidecar from that **committed tag**; it must not publish an uncommitted 6v working directory as a reproducible release.
 
-On noha the standalone `host-tools\sync-mobile-host.ps1` offers:
+On noha, download or transfer the verified bundle into a fresh directory under the existing root's .tmp. Do not run it as a second host installation.
 
-- `-Action status`: check the exact owning processes in the currently active host directory.
-- `-Action check`: inspect the newest published release without making changes.
-- `-Action download`: verify ZIP SHA256 and an internal complete-file manifest, stage an immutable host directory without stopping services.
-- `-Action activate`: explicitly switch after owner/health checks, copying only the **local** private `.env` and OAuth state, then verifying both new services; it attempts to restart the previous release on failure.
-- `-Action rollback`: explicitly return to the recorded previous release, transferring its latest local OAuth state back first.
+- Run the staged scripts/install-host-bundle.ps1 with -Action Verify -BundleDirectory <stage> -Root <existing-root>. The manifest covers code only.
+- Confirm no active turns or scheduled runs, then stop only the verified Gateway and Web Agent. Leave the native App Server and private profiles in place.
+- Run the same script with -Action Apply. It backs up changed code, verifies installed hashes and leaves .env, .state and .runtime untouched.
+- Restart the same owned services and verify health, native catalogs and routing. If activation fails, stop the same services, run -Action Rollback against the same stage, and restart.
 
-Noha does not pull the source repo. A private login to GitHub CLI is required to download releases. Do not use a shared ZIP password, hard-coded GitHub PAT, or commit/transfer any `CODEX_HOME`, `.state` or `.env` content to GitHub.
+Noha does not pull the source repo. A private GitHub CLI login is needed only to download a published release. Never transfer private state or credentials.

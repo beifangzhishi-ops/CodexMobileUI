@@ -35,6 +35,7 @@ export function useFollowLatest(
     followingRef.current = true;
     snapToLatest();
   }, [snapToLatest]);
+  const pauseFollowing = useCallback(() => { followingRef.current = false; }, []);
 
   const onScroll = useCallback(() => {
     const node = scrollerRef.current;
@@ -92,5 +93,5 @@ export function useFollowLatest(
     return () => window.removeEventListener('resize', handleResize);
   }, [threadKey, snapToLatest, updateJump]);
 
-  return { scrollerRef, contentRef, showJump, onScroll, jumpToLatest, resumeToLatest };
+  return { scrollerRef, contentRef, showJump, onScroll, jumpToLatest, resumeToLatest, pauseFollowing };
 }

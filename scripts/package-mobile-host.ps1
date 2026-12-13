@@ -31,6 +31,7 @@ $sourceFiles = @(
   'scripts\managed-runtime.mjs',
   'scripts\gateway-only.ps1',
   'scripts\install-gateway-task.ps1',
+  'scripts\install-host-bundle.ps1',
   '.env.example'
 )
 $gatewayDir = Join-Path $root 'dist\gateway'
@@ -64,6 +65,11 @@ Get-ChildItem -LiteralPath $agentDir -File | Where-Object {
 }
 New-Item -ItemType Directory -Path (Join-Path $destination 'dist') -Force | Out-Null
 Copy-Item -LiteralPath $gatewayDir -Destination (Join-Path $destination 'dist\gateway') -Recurse
+# A previous local TypeScript build may have left retired test-only modules.
+foreach ($retired in @('http.js','oauth.js')) {
+  $stale = Join-Path $destination "dist\gateway\$retired"
+  if (Test-Path -LiteralPath $stale -PathType Leaf) { Remove-Item -LiteralPath $stale -Force }
+}
 $sharedDir = Join-Path $root 'dist\shared'
 if (Test-Path -LiteralPath $sharedDir) {
   Copy-Item -LiteralPath $sharedDir -Destination (Join-Path $destination 'dist\shared') -Recurse

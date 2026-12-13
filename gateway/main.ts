@@ -5,8 +5,6 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { networkInterfaces } from 'node:os';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createHttpHandler } from './http.js';
-import { OAuthStore } from './oauth.js';
 import { permitMobileRpcFrame } from './rpcPolicy.js';
 import { ApprovalBridge } from './approvalBridge.js';
 import { settingsFromNativeDefault, verifyNativePermissionApplied } from './nativePermission.js';
@@ -28,54 +26,35 @@ import {
 } from './diagnostics.js';
 import { quotaGuardGuardedMethod } from '../shared/quotaGuard.js';
 
-interface Config {
-  publicOrigin: string;
+export interface Config {
   upstream: string;
-  secret: string;
-  redirectUri: string;
-  listenPort: number;
-  /** Production uses this listener exclusively; the public listener remains closed. */
-  privatePort?: number;
+  privatePort: number;
   privateManifestFile?: string;
   stateFile: string;
 }
 
-function configuration(): Config {
-  const secret = process.env.MOBILE_APPROVAL_SECRET ?? '';
-  // The previous Funnel origin is intentionally ignored in private mode.
-  const publicOrigin = 'https://unused.invalid';
-  const upstream = process.env.CODEX_APP_SERVER_WS ?? 'ws://127.0.0.1:45891';
-  if (upstream !== 'ws://127.0.0.1:45891') {
-    throw new Error('MobileUI Gateway requires its dedicated local App Server');
-  }
-  if (!/^https:\/\//.test(publicOrigin)) throw new Error('MOBILE_PUBLIC_ORIGIN 必须是 Funnel HTTPS Origin');
-  const u = new URL(upstream);
-  if (u.protocol !== 'ws:' || !['127.0.0.1', 'localhost'].includes(u.hostname)) {
-    throw new Error('上游 Codex App Server 仅允许本机 WS');
-  }
-  return {
-    publicOrigin,
-    upstream, secret,
-    redirectUri: process.env.MOBILE_REDIRECT_URI ?? 'codexmobileui://oauth',
-    listenPort: Number(process.env.MOBILE_GATEWAY_PORT ?? '48888'),
-    privatePort: Number(process.env.MOBILE_PRIVATE_GATEWAY_PORT ?? '48889'),
-    stateFile: resolve('.state', 'oauth.json'),
-  };
+// The retired public transport lives in test fixtures. The production entry
+// can only construct the private listener and never reads OAuth credentials.
+export interface GatewayTestTransport {
+  createServer: (append: (trace: GatewayTrace) => void) => http.Server;
+  port: number;
+  readCredential: (value: unknown) => string | null;
+  verify: (credential: string) => boolean;
 }
 
-export function createGateway(config: Config) {
-  // Production's private listener never opens the retired OAuth token store.
-  // The isolated legacy server is retained only for existing protocol tests.
-  const oauth = config.privatePort === undefined
-    ? new OAuthStore(config.secret, config.redirectUri, config.stateFile) : null;
+function configuration(): Config {
+  const upstream = process.env.CODEX_APP_SERVER_WS ?? 'ws://127.0.0.1:45891';
+  if (upstream !== 'ws://127.0.0.1:45891') throw new Error('MobileUI Gateway requires its dedicated local App Server');
+  const privatePort=Number(process.env.MOBILE_PRIVATE_GATEWAY_PORT ?? '48889');
+  if(privatePort!==48889)throw Error('MobileUI Gateway requires private port 48889');
+  return {upstream,privatePort,stateFile:resolve('.state','gateway-state.json')};
+}
+
+export function createGateway(config: Config, testTransport?: GatewayTestTransport) {
   const publications = new PublicationStore(config.stateFile);
   const sidebarPins = new SidebarPinsStore(dirname(config.stateFile));
   const journal = createGatewayJournal(resolve(dirname(config.stateFile), 'mobile-gateway-requests.jsonl'));
-  const server = http.createServer(oauth
-    ? createHttpHandler(oauth, config.publicOrigin, (event) => {
-      console.warn('[mobile-oauth] ' + new Date().toISOString() + ' ' + event);
-    }, journal.append)
-    : (_req, res) => { res.writeHead(404); res.end(); });
+  const testServer = testTransport?.createServer(journal.append);
   const loadPrivateMachines = (): { name: string; url: string }[] => {
     const entries: unknown = JSON.parse(readFileSync(resolve(
       config.privateManifestFile ?? '.state/mobile-tailnet-hosts.json'), 'utf8'));
@@ -115,7 +94,7 @@ export function createGateway(config: Config) {
         new URL(entry.url).hostname === localAddress)?.name === 'noha' ? 'noha' : '6v';
     } catch { /* The host manifest is already required by the private listener. */ }
   }
-  const quotaGuard = config.privatePort === undefined ? null
+  const quotaGuard = testTransport ? null
     : new QuotaGuardService(dirname(config.stateFile), config.upstream, quotaHostId);
   const scheduler = new SchedulerService(config.stateFile, config.upstream, quotaGuard, config.privatePort===48889?(quotaHostId==='noha'?4191:4190):null);
   const reminderTokenFile = resolve(dirname(config.stateFile), 'reminder-feed-token');
@@ -302,11 +281,11 @@ export function createGateway(config: Config) {
         }
         internalRequests.clear();
       };
-      let accessToken = '';
+      let connectionCredential = '';
       let accepted = false;
       const authTimer = setTimeout(() => client.close(4001, 'auth timeout'), 10_000);
       const expiryPoll = privateConnection ? null : setInterval(() => {
-        if (accepted && !oauth?.verify(accessToken)) client.close(4001, 'token expired');
+        if (accepted && !testTransport?.verify(connectionCredential)) client.close(4001, 'token expired');
       }, 30_000);
       client.on('message', (bytes, binary) => {
         if (!accepted) {
@@ -315,22 +294,24 @@ export function createGateway(config: Config) {
             client.close(4001, 'invalid authentication');
             return;
           }
-          let credentials: { type?: string; accessToken?: string } = {};
-          try { credentials = JSON.parse(bytes.toString()) as typeof credentials; }
+          let credentials: unknown;
+          try { credentials = JSON.parse(bytes.toString()); }
           catch {
             logWs('ws.authRejected');
             client.close(4001, 'invalid authentication');
             return;
           }
-          if (credentials.type !== (privateConnection ? 'connect' : 'authenticate') ||
-              (!privateConnection && !oauth?.verify(credentials.accessToken ?? ''))) {
+          const credential = privateConnection
+            ? (credentials && typeof credentials==='object' && (credentials as {type?:unknown}).type==='connect' ? '' : null)
+            : testTransport?.readCredential(credentials) ?? null;
+          if (credential === null || (!privateConnection && !testTransport?.verify(credential))) {
             logWs('ws.authRejected');
             client.close(4001, 'unauthorized');
             return;
           }
           accepted = true;
           logWs('ws.authAccepted');
-          accessToken = credentials.accessToken ?? '';
+          connectionCredential = credential;
           clearTimeout(authTimer);
           upstream = new WebSocket(config.upstream, { perMessageDeflate: false });
           upstream.once('open', () => {
@@ -390,7 +371,7 @@ export function createGateway(config: Config) {
           });
           return;
         }
-        if (!privateConnection && !oauth?.verify(accessToken)) {
+        if (!privateConnection && !testTransport?.verify(connectionCredential)) {
           client.close(4001, 'token expired');
           return;
         }
@@ -838,7 +819,7 @@ export function createGateway(config: Config) {
       client.on('error', () => upstream?.terminate());
     });
   };
-  server.on('upgrade', handleUpgrade(false));
+  testServer?.on('upgrade', handleUpgrade(false));
   const handlePrivateUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     let allowedHost = false;
     try { allowedHost = privateHosts().has(req.headers.host ?? ''); }
@@ -916,7 +897,7 @@ export function createGateway(config: Config) {
           accept();
         });
       });
-      if (config.privatePort === undefined) await start(server, config.listenPort);
+      if (testServer && testTransport) await start(testServer, testTransport.port);
       else {
         try {
           writeFileSync(reminderTokenFile, randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 });
@@ -947,7 +928,7 @@ export function createGateway(config: Config) {
       scheduler.close();
       for (const socket of wss.clients) socket.terminate();
       wss.close(() => {
-        if (config.privatePort === undefined) server.close(() => done());
+        if (testServer) testServer.close(() => done());
         else {
           const closeLoopback = () => privateServer.close(() => done());
           if (tailnetServer.listening) tailnetServer.close(closeLoopback);
@@ -956,7 +937,7 @@ export function createGateway(config: Config) {
       });
     }),
     port: () => {
-      const address = (config.privatePort === undefined ? server : privateServer).address();
+      const address = (testServer ?? privateServer).address();
       if (!address || typeof address === 'string') throw new Error('网关尚未启动');
       return address.port;
     },
@@ -970,7 +951,7 @@ export function createGateway(config: Config) {
 if (process.argv[1] && /[/\\]gateway[/\\]main\.(ts|js)$/.test(process.argv[1])) {
   const config = configuration();
   createGateway(config).listen().then(() => {
-    console.log(`CodexMobileUI private gateway listening on ${config.privatePort ?? config.listenPort}`);
+    console.log(`CodexMobileUI private gateway listening on ${config.privatePort}`);
   }).catch((error: unknown) => {
     console.error('Gateway startup failed:', error instanceof Error ? error.message : 'unknown');
     process.exitCode = 1;

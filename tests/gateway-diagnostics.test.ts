@@ -8,8 +8,8 @@ import {
   classifyGatewayClient, classifyGatewayRoute, createGatewayJournal,
   sanitizeGatewayTrace, type GatewayTrace,
 } from '../gateway/diagnostics';
-import { createHttpHandler } from '../gateway/http';
-import { OAuthStore, PUBLIC_CLIENT_ID } from '../gateway/oauth';
+import { createHttpHandler } from './fixtures/legacyHttp';
+import { OAuthStore, PUBLIC_CLIENT_ID } from './fixtures/legacyOAuth';
 
 test('gateway request log stores only allowlisted metadata', () => {
   assert.equal(classifyGatewayRoute('/oauth/authorize?state=SECRET-CODE'), 'oauth.authorize');

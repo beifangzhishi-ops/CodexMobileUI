@@ -47,7 +47,7 @@ import {
   viewerSourceFromBlob, viewerSourceFromBlobUrl, type ImageViewerSource,
 } from './imageViewer';
 import { useImageLongPress, type MenuPoint } from './useImageLongPress';
-import { documentFileAllowed } from './documentUpload';
+import { useDraftAttachments, type PastedImage } from './useDraftAttachments';
 import { usePreparedAttachments } from './usePreparedAttachments';
 import { useFollowLatest } from './useFollowLatest';
 import { ThinkingIndicator } from './ThinkingIndicator';
@@ -80,8 +80,6 @@ type InlineRename = {
   original: string; draft: string; saving: boolean;
 };
 type IconProps = { size?: number; className?: string };
-type PastedImage = { id: string; file: File; url: string };
-type PastedDocument = { id: string; file: File };
 type ContextMenu = ContextTarget & { x: number; y: number; page: 'main' | 'projects' };
 type RenameTarget = { kind: 'thread' | 'project'; hostId: HostId; id: string; original: string };
 type ChatFind = { key: string; query: string; current: number };
@@ -304,18 +302,15 @@ export default function DesktopApp() {
   };
   const [publicationTarget, setPublicationTarget] = useState<PublicationTarget | null>(null);
   const [forkingThread, setForkingThread] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState<string | null>(null);
   const forkBusy = useRef(false);
   const [query, setQuery] = useState('');
   const [view, setView] = useState<ViewMode>('chat');
   const [reminderTarget, setReminderTarget] = useState<{
     hostId: HostId; taskId: string; runId: string; navigation: number;
   } | null>(null);
-  const [pastedImages, setPastedImages] = useState<PastedImage[]>([]);
-  const pastedImagesRef = useRef<PastedImage[]>([]);
-  pastedImagesRef.current = pastedImages;
-  const [pastedDocuments, setPastedDocuments] = useState<PastedDocument[]>([]);
-  const pastedDocumentsRef = useRef<PastedDocument[]>([]);
-  pastedDocumentsRef.current = pastedDocuments;
+  const draftAttachments = useDraftAttachments();
+  const { pastedImages,pastedDocuments,clearImages,clearSubmittedImages,clearSubmittedDocuments,removeImage,removeDocument } = draftAttachments;
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadPhase, setUploadPhase] = useState<'uploading' | 'sending' | null>(null);
   const uploadController = useRef<AbortController | null>(null);
@@ -571,7 +566,7 @@ export default function DesktopApp() {
   const compacting = compactionBusy(compactPhase);
   const displayedGoal = active ? activeGoal?.objective ?? '' : goal;
   const isRunning = active?.running === true;
-  const { scrollerRef, contentRef, showJump, onScroll: onMessageScroll, jumpToLatest, resumeToLatest } =
+  const { scrollerRef, contentRef, showJump, onScroll: onMessageScroll, jumpToLatest, resumeToLatest, pauseFollowing } =
     useFollowLatest(view === 'chat' && active ? conversationKey(active.hostId, active.id) : null,
       active?.messages, visibleLocalSubmissions, isRunning, live.agentActivityRevision);
   useEffect(() => { setPublicationTarget(null); }, [active?.hostId, active?.id]);
@@ -678,9 +673,6 @@ export default function DesktopApp() {
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();
   }, [searchOpen]);
-  useEffect(() => () => {
-    pastedImagesRef.current.forEach((img) => URL.revokeObjectURL(img.url));
-  }, []);
   useEffect(() => { setRecentLimit(10); }, [showAllRecent, showArchived, hostFilter]);
   useEffect(() => { setQuotaDetail(null); }, [currentHost, sidebarOpen]);
   useEffect(() => { localStorage.setItem('codex-web-follow-up', followUpMode); }, [followUpMode]);
@@ -694,8 +686,6 @@ export default function DesktopApp() {
     pendingDeepLink.current = null;
     chooseConversation(target.hostId, target.id);
   }, [sidebarConversations]);
-  useEffect(() => {
-  }, []);
   useEffect(() => {
     const native = (window as Window & { ReactNativeWebView?: { postMessage: (message: string) => void } }).ReactNativeWebView;
     if (!native) return;
@@ -942,66 +932,19 @@ export default function DesktopApp() {
     return () => document.removeEventListener('pointerdown', dismissOnOutsidePointer, true);
   }, [popup, goalEditor]);
   function closeOnMobile() { if (mobileLayout()) setSidebarOpen(false); }
-  function clearImages() {
-    pastedImagesRef.current.forEach((img) => URL.revokeObjectURL(img.url));
-    pastedImagesRef.current = [];
-    setPastedImages([]);
-    pastedDocumentsRef.current = [];
-    setPastedDocuments([]);
-  }
-  function clearSubmittedImages(ids: ReadonlySet<string>) {
-    const next = pastedImagesRef.current.filter((image) => {
-      if (!ids.has(image.id)) return true;
-      URL.revokeObjectURL(image.url);
-      return false;
-    });
-    pastedImagesRef.current = next;
-    setPastedImages(next);
-  }
   function addImages(files: File[]) {
     if (attachmentsDisabled) return;
-    const supported = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp'];
-    if (!files.length) return;
-    if (files.length + pastedImagesRef.current.length + pastedDocumentsRef.current.length > 4) {
-      setNotice('每条消息最多粘贴或选择 4 张图片'); return;
-    }
-    if (files.some((file) => !supported.includes(file.type) || file.size > 8 * 1024 * 1024 || file.size < 8)) {
-      setNotice('图片需为 PNG、JPG、WebP、GIF 或 BMP，单张不超过 8 MB'); return;
-    }
-    const incoming = files.map((file) => ({ id: file.name + ':' + Date.now() + ':' + Math.random(),
-      file, url: URL.createObjectURL(file) }));
-    pastedImagesRef.current = [...pastedImagesRef.current, ...incoming];
-    setPastedImages(pastedImagesRef.current);
+    const error=draftAttachments.addImages(files,currentBackend);if(error)setNotice(error);
   }
   function addDocuments(files: File[]) {
     if (attachmentsDisabled) return;
-    if (!files.length) return;
-    if (files.length + pastedImagesRef.current.length + pastedDocumentsRef.current.length > 4) {
-      setNotice('每条消息最多添加 4 个文件或图片'); return;
-    }
-    if (files.some((file) => !documentFileAllowed(file))) {
-      setNotice('文件类型不支持，或名称、大小不符合限制（单个最多 8 MB）');
-      return;
-    }
-    const added = files.map((file) => ({ id: localMessageId(), file }));
-    pastedDocumentsRef.current = [...pastedDocumentsRef.current, ...added];
-    setPastedDocuments(pastedDocumentsRef.current);
-  }
-  function removeDocument(id: string) {
-    pastedDocumentsRef.current = pastedDocumentsRef.current.filter((item) => item.id !== id);
-    setPastedDocuments(pastedDocumentsRef.current);
+    const error=draftAttachments.addDocuments(files);if(error)setNotice(error);
   }
   function handlePaste(e: ReactClipboardEvent<HTMLTextAreaElement>) {
     const files = Array.from(e.clipboardData.items)
       .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
       .flatMap((item) => { const file = item.getAsFile(); return file ? [file] : []; });
     if (files.length) { e.preventDefault(); addImages(files); }
-  }
-  function removeImage(id: string) {
-    const image = pastedImagesRef.current.find((entry) => entry.id === id);
-    if (image) URL.revokeObjectURL(image.url);
-    pastedImagesRef.current = pastedImagesRef.current.filter((entry) => entry.id !== id);
-    setPastedImages(pastedImagesRef.current);
   }
   function renderOptimisticSubmission(item: OptimisticSubmission) {
     return <div key={item.id} className="message message-user pending-message">
@@ -1326,9 +1269,7 @@ export default function DesktopApp() {
         });
         if (!active && stillViewingSend) setGoal('');
         clearSubmittedImages(submittedImageIds);
-        pastedDocumentsRef.current = pastedDocumentsRef.current.filter((item) =>
-          !submittedDocumentIds.has(item.id));
-        setPastedDocuments(pastedDocumentsRef.current);
+        clearSubmittedDocuments(submittedDocumentIds);
         setOptimisticSubmissions((old) => result.queued
           ? old.filter((item) => item.id !== localId)
           : old.map((item) => item.id === localId ? { ...item, key: resultKey, status: 'accepted' } : item));
@@ -1930,6 +1871,11 @@ export default function DesktopApp() {
             }).catch(() => setNotice('刷新失败，请检查连接'))}>刷新真实记录</button></div>
             <div className="message-scroller" ref={scrollerRef} onScroll={onMessageScroll}>
               <div className="messages-wrap" ref={contentRef}>
+            {active.backend==='dsh'&&active.historyHasMore&&<div className="older-history"><button disabled={loadingOlder!==null} onClick={()=>{
+              const target=conversationKey(active.hostId,active.id);pauseFollowing();setLoadingOlder(target);
+              void live.dsh.loadOlder(active.hostId,active.id).catch(()=>setNotice('读取更早的原生记录失败，请重试'))
+                .finally(()=>setLoadingOlder(old=>old===target?null:old));
+            }}>{loadingOlder===conversationKey(active.hostId,active.id)?'正在读取更早记录…':'加载更早记录'}</button><span>仅显示已加载记录，当前对话查找也限于此范围</span></div>}
             {active.messages.map((message, index) => {
               const activity = turnActivity.get(message.turnId ?? '');
               const expanded = activity ? turnExpansion.expanded(activity) : true;
@@ -2346,7 +2292,7 @@ export default function DesktopApp() {
       initialHost={currentHost}
       request={live.request}
       refresh={live.refresh}
-      onCreated={(host,projectId,backend)=>createNewChat(host,projectId,backend)}
+      onCreated={(host,projectId,backend,notice)=>{createNewChat(host,projectId,backend);if(notice)setNotice(notice);}}
       onClose={() => setProjectCreateOpen(false)}/>}
     {searchOpen && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setSearchOpen(false); }}>
       <div role="dialog" aria-modal="true" aria-label="搜索所有聊天" className="search-dialog">

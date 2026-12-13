@@ -213,3 +213,18 @@ test('DSH project operations use the native workspace ID, never a Codex project 
   assert.deepEqual(calls.at(-1),['workspace/delete',{request:{workspaceId}}]);
   await assert.rejects(adapter.dispatch('create',{projectId:'dsh-00000000-0000-0000-0000-000000000000'}),/DSH_PROJECT_NOT_FOUND/);
 });
+
+test('confirmed DSH workspace creation survives rename failure and reopening never renames an existing workspace',async()=>{
+  const workspace={workspaceId:'12345678-1234-1234-1234-123456789abc',path:'C:/repo',title:'repo',sessionIds:[]};
+  let created=false,renames=0;
+  const peer={first:async()=>({type:'baseline',value:{items:created?[workspace]:[]}}),call:async(method)=>{
+    if(method==='workspace/create'){const first=!created;created=true;return {workspace,created:first};}
+    if(method==='workspace/rename'){renames++;throw Error('rename disconnected');}
+    throw Error(method);
+  }};
+  const adapter=new DshAgentConnection(peer,{send(){},directories:{resolve:async()=>workspace.path},home:'unused'});
+  const expected={project:{id:'dsh-'+workspace.workspaceId,name:'repo'},nameUnconfirmed:true};
+  assert.deepEqual(await adapter.dispatch('projectCreate',{name:'Custom',locator:'r0/Repo'}),expected);
+  assert.deepEqual(await adapter.dispatch('projectCreate',{name:'Custom',locator:'r0/Repo'}),{...expected,existing:true});
+  assert.equal(renames,1);
+});

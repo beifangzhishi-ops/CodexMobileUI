@@ -5,10 +5,11 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { resolve } from 'node:path';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import { createHttpHandler, type OAuthAuditEvent } from '../gateway/http';
+import { createHttpHandler, type OAuthAuditEvent } from './fixtures/legacyHttp';
 import { createGateway } from '../gateway/main';
+import { createLegacyGateway } from './fixtures/legacyGateway';
 import { SchedulerStore } from '../gateway/scheduler';
-import { OAuthStore, PUBLIC_CLIENT_ID } from '../gateway/oauth';
+import { OAuthStore, PUBLIC_CLIENT_ID } from './fixtures/legacyOAuth';
 import { SIDE_CHAT_DEVELOPER_INSTRUCTIONS } from '../shared/sideChatPolicy';
 
 const SECRET = 'gateway-test-only-secret-is-long-enough';
@@ -130,7 +131,7 @@ test('OAuth PKCE → authenticated WSS gateway → actual JSON-RPC relay', async
       }
     });
   });
-  const gateway = createGateway({
+  const gateway = createLegacyGateway({
     publicOrigin: 'https://gateway.example.test',
     redirectUri: REDIRECT, secret: SECRET,
     stateFile: resolve(directory, 'tokens.json'), listenPort: 0,
@@ -322,7 +323,7 @@ test('OAuth PKCE → authenticated WSS gateway → actual JSON-RPC relay', async
 test('unauthorized websocket cannot reach upstream', async () => {
   const directory = resolve('.tmp', 'bad-auth-' + randomUUID());
   mkdirSync(directory, { recursive: true });
-  const gateway = createGateway({
+  const gateway = createLegacyGateway({
     publicOrigin: 'https://gateway.example.test',
     redirectUri: REDIRECT, secret: SECRET,
     stateFile: resolve(directory, 'tokens.json'), listenPort: 0,
@@ -359,8 +360,7 @@ test('private Tailnet listener discovers machines and connects without OAuth', a
   const nativeAddress = native.address();
   if (!nativeAddress || typeof nativeAddress === 'string') throw Error('Unexpected native address');
   const gateway = createGateway({
-    publicOrigin: 'https://unused.invalid', secret: SECRET,
-    redirectUri: REDIRECT, listenPort: 0, privatePort: 0,
+    privatePort: 0,
     privateManifestFile: manifest, stateFile: resolve(directory, 'state.json'),
     upstream: 'ws://127.0.0.1:' + nativeAddress.port,
   });
@@ -448,8 +448,7 @@ test('private gateway adds trusted side-chat policy only after exact browser val
     });
   });
   const gateway = createGateway({
-    publicOrigin: 'https://unused.invalid', secret: SECRET,
-    redirectUri: REDIRECT, listenPort: 0, privatePort: 0,
+    privatePort: 0,
     privateManifestFile: manifest, stateFile: resolve(directory, 'state.json'),
     upstream: 'ws://127.0.0.1:' + nativeAddress.port,
   });
@@ -534,8 +533,7 @@ test('local reminder endpoint requires its own credentials and works with native
     permissionMode: 'read-only', workspaceMode: 'project' }, before);
   store.close();
   const gateway = createGateway({
-    publicOrigin: 'https://unused.invalid', secret: SECRET, redirectUri: REDIRECT,
-    listenPort: 0, privatePort: 0, privateManifestFile: manifest, stateFile: resolve(directory, 'state.json'),
+    privatePort: 0, privateManifestFile: manifest, stateFile: resolve(directory, 'state.json'),
     upstream: 'ws://127.0.0.1:0',
   });
   await gateway.listen();
